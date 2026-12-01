@@ -3932,32 +3932,25 @@ func TestValidateCollectorOptions(t *testing.T) {
 		errorMessage string
 	}{
 		{
-			name:         "nil collector options",
-			collector:    nil,
-			expectError:  true,
-			errorMessage: "historyServerOptions.collectorOptions must be set",
+			name:      "nil collector options",
+			collector: nil,
 		},
 		{
 			name: "missing image",
 			collector: &rayv1.CollectorOptions{
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "GCS"},
-					{Name: "GCS_BUCKET", Value: "my-bucket"},
+				Resources: &corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")},
 				},
 			},
-			expectError:  true,
-			errorMessage: "historyServerOptions.collectorOptions.image must be set",
 		},
 		{
-			name: "missing STORAGE_BACKEND",
+			name: "valid image override without storage env",
 			collector: &rayv1.CollectorOptions{
 				Image: new("quay.io/kuberay/collector:latest"),
 			},
-			expectError:  true,
-			errorMessage: "STORAGE_BACKEND environment variable must be set with a literal string value in historyServerOptions.collectorOptions.env",
 		},
 		{
-			name: "valid GCS",
+			name: "rejects user storage configuration",
 			collector: &rayv1.CollectorOptions{
 				Image: new("quay.io/kuberay/collector:latest"),
 				Env: []corev1.EnvVar{
@@ -3965,149 +3958,24 @@ func TestValidateCollectorOptions(t *testing.T) {
 					{Name: "GCS_BUCKET", Value: "my-bucket"},
 				},
 			},
+			expectError:  true,
+			errorMessage: "historyServerOptions.collectorOptions.env must not contain STORAGE_BACKEND: storage credentials and backend configuration are sourced from the RayHistoryServer CR",
 		},
 		{
-			name: "valid GCS with ValueFrom secret",
+			name: "rejects user AWS credential env",
 			collector: &rayv1.CollectorOptions{
 				Image: new("quay.io/kuberay/collector:latest"),
 				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "GCS"},
-					{
-						Name: "GCS_BUCKET",
-						ValueFrom: &corev1.EnvVarSource{
-							SecretKeyRef: &corev1.SecretKeySelector{
-								LocalObjectReference: corev1.LocalObjectReference{Name: "my-gcs-secret"},
-								Key:                  "bucket",
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			name: "missing GCS_BUCKET",
-			collector: &rayv1.CollectorOptions{
-				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "GCS"},
+					{Name: "AWS_ACCESS_KEY_ID", Value: "leaked"},
 				},
 			},
 			expectError:  true,
-			errorMessage: "GCS_BUCKET environment variable must be set when STORAGE_BACKEND is GCS",
-		},
-		{
-			name: "valid S3 with all fields",
-			collector: &rayv1.CollectorOptions{
-				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "S3"},
-					{Name: "S3_BUCKET", Value: "my-bucket"},
-					{Name: "S3_ENDPOINT", Value: "s3.us-west-2.amazonaws.com"},
-					{Name: "S3_REGION", Value: "us-west-2"},
-				},
-			},
-		},
-		{
-			name: "missing S3_REGION",
-			collector: &rayv1.CollectorOptions{
-				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "S3"},
-					{Name: "S3_BUCKET", Value: "my-bucket"},
-					{Name: "S3_ENDPOINT", Value: "s3.us-west-2.amazonaws.com"},
-				},
-			},
-			expectError:  true,
-			errorMessage: "S3_REGION environment variable must be set when STORAGE_BACKEND is S3",
-		},
-		{
-			name: "valid AZUREBLOB with connection string mode",
-			collector: &rayv1.CollectorOptions{
-				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "AZUREBLOB"},
-					{Name: "AZURE_STORAGE_AUTH_MODE", Value: "connection_string"},
-					{Name: "AZURE_STORAGE_CONNECTION_STRING", Value: "connection-string"},
-				},
-			},
-		},
-		{
-			name: "valid AZUREBLOB with workload identity mode",
-			collector: &rayv1.CollectorOptions{
-				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "AZUREBLOB"},
-					{Name: "AZURE_STORAGE_AUTH_MODE", Value: "workload_identity"},
-					{Name: "AZURE_STORAGE_ACCOUNT_URL", Value: "https://myaccount.blob.core.windows.net"},
-				},
-			},
-		},
-		{
-			name: "missing connection string in connection_string auth mode",
-			collector: &rayv1.CollectorOptions{
-				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "AZUREBLOB"},
-					{Name: "AZURE_STORAGE_AUTH_MODE", Value: "connection_string"},
-				},
-			},
-			expectError:  true,
-			errorMessage: "AZURE_STORAGE_CONNECTION_STRING environment variable must be set when STORAGE_BACKEND is AZUREBLOB and AZURE_STORAGE_AUTH_MODE is connection_string",
-		},
-		{
-			name: "missing credentials in auto-detect auth mode",
-			collector: &rayv1.CollectorOptions{
-				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "AZUREBLOB"},
-				},
-			},
-			expectError:  true,
-			errorMessage: "either AZURE_STORAGE_CONNECTION_STRING or AZURE_STORAGE_ACCOUNT_URL environment variable must be set when STORAGE_BACKEND is AZUREBLOB",
-		},
-		{
-			name: "valid ALIYUNOSS",
-			collector: &rayv1.CollectorOptions{
-				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "ALIYUNOSS"},
-					{Name: "OSS_BUCKET", Value: "my-bucket"},
-					{Name: "OSS_ENDPOINT", Value: "oss-cn-hangzhou.aliyuncs.com"},
-					{Name: "OSS_REGION", Value: "cn-hangzhou"},
-				},
-			},
-		},
-		{
-			name: "missing OSS_REGION",
-			collector: &rayv1.CollectorOptions{
-				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "ALIYUNOSS"},
-					{Name: "OSS_BUCKET", Value: "my-bucket"},
-					{Name: "OSS_ENDPOINT", Value: "oss-cn-hangzhou.aliyuncs.com"},
-				},
-			},
-			expectError:  true,
-			errorMessage: "OSS_REGION environment variable must be set when STORAGE_BACKEND is ALIYUNOSS",
-		},
-		{
-			name: "unknown storage backend (skips validation)",
-			collector: &rayv1.CollectorOptions{
-				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "CUSTOM_BACKEND"},
-				},
-			},
-			expectError: false,
+			errorMessage: "historyServerOptions.collectorOptions.env must not contain AWS_ACCESS_KEY_ID: storage credentials and backend configuration are sourced from the RayHistoryServer CR",
 		},
 		{
 			name: "manually defined ray-history-collector container in head template",
 			collector: &rayv1.CollectorOptions{
 				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "GCS"},
-					{Name: "GCS_BUCKET", Value: "my-bucket"},
-				},
 			},
 			headSpec: &rayv1.HeadGroupSpec{
 				Template: corev1.PodTemplateSpec{
@@ -4125,10 +3993,6 @@ func TestValidateCollectorOptions(t *testing.T) {
 			name: "manually defined ray-history-collector container in worker template",
 			collector: &rayv1.CollectorOptions{
 				Image: new("quay.io/kuberay/collector:latest"),
-				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "GCS"},
-					{Name: "GCS_BUCKET", Value: "my-bucket"},
-				},
 			},
 			workerSpecs: []rayv1.WorkerGroupSpec{
 				{
@@ -4152,8 +4016,6 @@ func TestValidateCollectorOptions(t *testing.T) {
 			collector: &rayv1.CollectorOptions{
 				Image: new("quay.io/kuberay/collector:latest"),
 				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "GCS"},
-					{Name: "GCS_BUCKET", Value: "my-bucket"},
 					{Name: "POD_IP", Value: "10.244.0.5"},
 				},
 			},
@@ -4165,8 +4027,6 @@ func TestValidateCollectorOptions(t *testing.T) {
 			collector: &rayv1.CollectorOptions{
 				Image: new("quay.io/kuberay/collector:latest"),
 				Env: []corev1.EnvVar{
-					{Name: "STORAGE_BACKEND", Value: "GCS"},
-					{Name: "GCS_BUCKET", Value: "my-bucket"},
 					{Name: "EVENTS_PORT", Value: "9000"},
 				},
 			},

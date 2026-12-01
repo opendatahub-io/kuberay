@@ -91,6 +91,10 @@ type RayClusterReconcilerOptions struct {
 	// flags derived from the OpenShift APIServer TLS profile and injected into
 	// the auth sidecar. Empty on non-OpenShift. Not present upstream.
 	OIDCProxyTLSArgs []string
+	// HistoryServerOperatorNamespace is the namespace where RayHistoryServer operands run.
+	HistoryServerOperatorNamespace string
+	// HistoryServerCollectorImage is the default collector image (RELATED_IMAGE_RAY_HISTORY_COLLECTOR).
+	HistoryServerCollectorImage string
 }
 
 // Reconcile reads that state of the cluster for a RayCluster object and makes changes based on it
@@ -1733,7 +1737,11 @@ func (r *RayClusterReconciler) buildHeadPod(ctx context.Context, instance rayv1.
 	// The Ray head port used by workers to connect to the cluster (GCS server port for Ray >= 1.11.0, Redis port for older Ray.)
 	headPort := common.GetHeadPort(instance.Spec.HeadGroupSpec.RayStartParams)
 	autoscalingEnabled := utils.IsAutoscalingEnabled(&instance.Spec)
-	podConf := common.DefaultHeadPodTemplate(ctx, instance, instance.Spec.HeadGroupSpec, podName, headPort)
+	managedCollector, err := r.resolveManagedCollectorConfig(ctx, &instance)
+	if err != nil {
+		logger.Error(err, "Failed to resolve RayHistoryServer collector configuration")
+	}
+	podConf := common.DefaultHeadPodTemplate(ctx, instance, instance.Spec.HeadGroupSpec, podName, headPort, managedCollector)
 	if len(r.options.HeadSidecarContainers) > 0 {
 		podConf.Spec.Containers = append(podConf.Spec.Containers, r.options.HeadSidecarContainers...)
 	}
@@ -1840,7 +1848,11 @@ func (r *RayClusterReconciler) buildWorkerPod(ctx context.Context, instance rayv
 	// The Ray head port used by workers to connect to the cluster (GCS server port for Ray >= 1.11.0, Redis port for older Ray.)
 	headPort := common.GetHeadPort(instance.Spec.HeadGroupSpec.RayStartParams)
 	autoscalingEnabled := utils.IsAutoscalingEnabled(&instance.Spec)
-	podTemplateSpec := common.DefaultWorkerPodTemplate(ctx, instance, worker, podName, fqdnRayIP, headPort, replicaGrpName, replicaIndex, hostIndex)
+	managedCollector, err := r.resolveManagedCollectorConfig(ctx, &instance)
+	if err != nil {
+		logger.Error(err, "Failed to resolve RayHistoryServer collector configuration")
+	}
+	podTemplateSpec := common.DefaultWorkerPodTemplate(ctx, instance, worker, podName, fqdnRayIP, headPort, replicaGrpName, replicaIndex, hostIndex, managedCollector)
 	if len(r.options.WorkerSidecarContainers) > 0 {
 		podTemplateSpec.Spec.Containers = append(podTemplateSpec.Spec.Containers, r.options.WorkerSidecarContainers...)
 	}
