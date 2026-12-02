@@ -356,17 +356,20 @@ func main() {
 	isOpenShift, err := utils.IsOpenShiftCluster(restConfig)
 	exitOnError(err, "unable to detect cluster type (OpenShift vs Kubernetes)")
 
+	historyServerOperatorNamespace, _ := utils.GetPlatformNamespace(mgr.GetRESTMapper())
 	rayClusterOptions := ray.RayClusterReconcilerOptions{
-		HeadSidecarContainers:    config.HeadSidecarContainers,
-		WorkerSidecarContainers:  config.WorkerSidecarContainers,
-		IsOpenShift:              isOpenShift,
-		UseIngressOnOpenShift:    utils.ShouldUseIngressOnOpenShift(),
-		RayClusterMetricsManager: rayClusterMetricsManager,
-		BatchSchedulerManager:    batchSchedulerManager,
-		DefaultContainerEnvs:     config.DefaultContainerEnvs,
-		DefaultPodAnnotations:    config.DefaultPodAnnotations,
-		DefaultPodLabels:         config.DefaultPodLabels,
-		OIDCProxyTLSArgs:         proxyTLSArgs,
+		HeadSidecarContainers:          config.HeadSidecarContainers,
+		WorkerSidecarContainers:        config.WorkerSidecarContainers,
+		IsOpenShift:                    isOpenShift,
+		UseIngressOnOpenShift:          utils.ShouldUseIngressOnOpenShift(),
+		RayClusterMetricsManager:       rayClusterMetricsManager,
+		BatchSchedulerManager:          batchSchedulerManager,
+		DefaultContainerEnvs:           config.DefaultContainerEnvs,
+		DefaultPodAnnotations:          config.DefaultPodAnnotations,
+		DefaultPodLabels:               config.DefaultPodLabels,
+		OIDCProxyTLSArgs:               proxyTLSArgs,
+		HistoryServerOperatorNamespace: historyServerOperatorNamespace,
+		HistoryServerCollectorImage:    os.Getenv("RELATED_IMAGE_RAY_HISTORY_COLLECTOR"),
 	}
 	exitOnError(ray.NewReconciler(mgr, rayClusterOptions).SetupWithManager(mgr, config.ReconcileConcurrency),
 		"unable to create controller", "controller", "RayCluster")

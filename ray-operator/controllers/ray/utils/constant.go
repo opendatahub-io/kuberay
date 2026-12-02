@@ -385,6 +385,17 @@ with urllib.request.urlopen(health_url, timeout=%d) as response:
 	// CollectorContainerName is the default name of the history server collector container.
 	CollectorContainerName = "ray-history-collector"
 
+	// CollectorOptOutLabelKey opts a RayCluster out of managed history-server collector injection.
+	CollectorOptOutLabelKey = "ray.opendatahub.io/collector-optout"
+	// CollectorPodLabelKey marks pods that carry an injected history-server collector sidecar.
+	CollectorPodLabelKey = "ray.io/collector"
+	// CollectorPodLabelValue is the value of CollectorPodLabelKey on collector-enabled pods.
+	CollectorPodLabelValue = "true"
+	// CollectorManagedStorageLabelKey marks operator-copied storage config for the collector sidecar.
+	CollectorManagedStorageLabelKey = "ray.io/managed-collector-storage"
+	// CollectorManagedStorageLabelValue is the value of CollectorManagedStorageLabelKey.
+	CollectorManagedStorageLabelValue = "true"
+
 	// KUBERAY_VERSION is the build version of KubeRay.
 	// The version is included in the RAY_USAGE_STATS_EXTRA_TAGS environment variable
 	// as well as the user-agent. This constant is updated before release.

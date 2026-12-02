@@ -238,7 +238,7 @@ func configureEmbeddedFT(podTemplate *corev1.PodTemplateSpec, instance rayv1.Ray
 }
 
 // DefaultHeadPodTemplate sets the config values
-func DefaultHeadPodTemplate(ctx context.Context, instance rayv1.RayCluster, headSpec rayv1.HeadGroupSpec, podName string, headPort string) corev1.PodTemplateSpec {
+func DefaultHeadPodTemplate(ctx context.Context, instance rayv1.RayCluster, headSpec rayv1.HeadGroupSpec, podName string, headPort string, managed *ManagedCollectorConfig) corev1.PodTemplateSpec {
 	// TODO (Dmitri) The argument headPort is essentially unused;
 	// headPort is passed into setMissingRayStartParams but unused there for the head pod.
 	// To mitigate this awkwardness and reduce code redundancy, unify head and worker pod configuration logic.
@@ -330,18 +330,8 @@ func DefaultHeadPodTemplate(ctx context.Context, instance rayv1.RayCluster, head
 
 	configureTLS(&podTemplate, instance, rayv1.HeadNode)
 
-	if features.Enabled(features.RayClusterHistoryServer) && instance.Spec.HistoryServerOptions != nil && instance.Spec.HistoryServerOptions.CollectorOptions != nil {
-		fqdnRayIP := utils.GenerateFQDNServiceName(ctx, instance, instance.Namespace)
-		collectorContainer := BuildCollectorContainer(instance.Spec.HistoryServerOptions.CollectorOptions, rayv1.HeadNode, instance.Name, instance.Namespace, fqdnRayIP, instance.Labels)
-
-		// The collector queries the Ray Dashboard, so it needs the same credentials as the Ray
-		// container.
-		if utils.IsAuthEnabled(&instance.Spec) {
-			SetContainerTokenAuthEnvVars(instance.Name, &collectorContainer, instance.Spec.AuthOptions)
-		}
-
-		podTemplate.Spec.Containers = append(podTemplate.Spec.Containers, collectorContainer)
-	}
+	fqdnRayIP := utils.GenerateFQDNServiceName(ctx, instance, instance.Namespace)
+	injectCollectorSidecar(&podTemplate, instance, rayv1.HeadNode, fqdnRayIP, managed)
 
 	return podTemplate
 }
@@ -621,7 +611,7 @@ func getEnableProbesInjection() bool {
 }
 
 // DefaultWorkerPodTemplate sets the config values
-func DefaultWorkerPodTemplate(ctx context.Context, instance rayv1.RayCluster, workerSpec rayv1.WorkerGroupSpec, podName string, fqdnRayIP string, headPort string, replicaGrpName string, replicaIndex int, numHostIndex int) corev1.PodTemplateSpec {
+func DefaultWorkerPodTemplate(ctx context.Context, instance rayv1.RayCluster, workerSpec rayv1.WorkerGroupSpec, podName string, fqdnRayIP string, headPort string, replicaGrpName string, replicaIndex int, numHostIndex int, managed *ManagedCollectorConfig) corev1.PodTemplateSpec {
 	podTemplate := workerSpec.Template
 	podTemplate.GenerateName = podName
 	// Pods created by RayCluster should be restricted to the namespace of the RayCluster.
@@ -735,15 +725,7 @@ func DefaultWorkerPodTemplate(ctx context.Context, instance rayv1.RayCluster, wo
 
 	configureTLS(&podTemplate, instance, rayv1.WorkerNode)
 
-	if features.Enabled(features.RayClusterHistoryServer) && instance.Spec.HistoryServerOptions != nil && instance.Spec.HistoryServerOptions.CollectorOptions != nil {
-		collectorContainer := BuildCollectorContainer(instance.Spec.HistoryServerOptions.CollectorOptions, rayv1.WorkerNode, instance.Name, instance.Namespace, fqdnRayIP, instance.Labels)
-
-		if utils.IsAuthEnabled(&instance.Spec) {
-			SetContainerTokenAuthEnvVars(instance.Name, &collectorContainer, instance.Spec.AuthOptions)
-		}
-
-		podTemplate.Spec.Containers = append(podTemplate.Spec.Containers, collectorContainer)
-	}
+	injectCollectorSidecar(&podTemplate, instance, rayv1.WorkerNode, fqdnRayIP, managed)
 
 	return podTemplate
 }
@@ -1094,13 +1076,16 @@ func getCollectorContainerIndex(pod corev1.Pod) int {
 }
 
 // BuildCollectorContainer builds a history server collector container which can be appended to the head and worker pods.
-func BuildCollectorContainer(collectorOptions *rayv1.CollectorOptions, nodeType rayv1.RayNodeType, rayClusterName string, rayClusterNamespace string, fqdnRayIP string, labels map[string]string) corev1.Container {
+func BuildCollectorContainer(collectorOptions *rayv1.CollectorOptions, managed *ManagedCollectorConfig, nodeType rayv1.RayNodeType, rayClusterName string, rayClusterNamespace string, fqdnRayIP string, labels map[string]string) corev1.Container {
 	image := ""
-	if collectorOptions.Image != nil {
+	if managed != nil && managed.DefaultImage != "" {
+		image = managed.DefaultImage
+	}
+	if collectorOptions != nil && collectorOptions.Image != nil && *collectorOptions.Image != "" {
 		image = *collectorOptions.Image
 	}
 	pullPolicy := corev1.PullIfNotPresent
-	if collectorOptions.ImagePullPolicy != nil {
+	if collectorOptions != nil && collectorOptions.ImagePullPolicy != nil {
 		pullPolicy = *collectorOptions.ImagePullPolicy
 	}
 	resources := corev1.ResourceRequirements{
@@ -1113,7 +1098,7 @@ func BuildCollectorContainer(collectorOptions *rayv1.CollectorOptions, nodeType 
 			corev1.ResourceMemory: resource.MustParse("64Mi"),
 		},
 	}
-	if collectorOptions.Resources != nil {
+	if collectorOptions != nil && collectorOptions.Resources != nil {
 		resources = *collectorOptions.Resources
 	}
 
@@ -1127,6 +1112,12 @@ func BuildCollectorContainer(collectorOptions *rayv1.CollectorOptions, nodeType 
 		Image:           image,
 		ImagePullPolicy: pullPolicy,
 		Resources:       resources,
+		SecurityContext: collectorRestrictedSecurityContext(),
+		Ports: []corev1.ContainerPort{{
+			Name:          "events",
+			ContainerPort: 8084,
+			Protocol:      corev1.ProtocolTCP,
+		}},
 		Env: []corev1.EnvVar{
 			{
 				Name: utils.POD_IP,
@@ -1177,7 +1168,11 @@ func BuildCollectorContainer(collectorOptions *rayv1.CollectorOptions, nodeType 
 	}
 
 	if nodeType == rayv1.HeadNode {
-		if !utils.EnvVarExists(utils.RAY_DASHBOARD_ADDRESS, collectorOptions.Env) {
+		userEnv := []corev1.EnvVar{}
+		if collectorOptions != nil {
+			userEnv = collectorOptions.Env
+		}
+		if !utils.EnvVarExists(utils.RAY_DASHBOARD_ADDRESS, userEnv) && !utils.EnvVarExists(utils.RAY_DASHBOARD_ADDRESS, container.Env) {
 			container.Env = append(container.Env, corev1.EnvVar{
 				Name:  utils.RAY_DASHBOARD_ADDRESS,
 				Value: "http://localhost:8265",
@@ -1185,11 +1180,46 @@ func BuildCollectorContainer(collectorOptions *rayv1.CollectorOptions, nodeType 
 		}
 	}
 
-	if len(collectorOptions.Env) > 0 {
-		container.Env = append(container.Env, collectorOptions.Env...)
+	if managed != nil {
+		for _, env := range managed.StorageEnv {
+			if !utils.EnvVarExists(env.Name, container.Env) {
+				container.Env = append(container.Env, env)
+			}
+		}
+		if len(managed.CredentialEnvFrom) > 0 {
+			container.EnvFrom = append(container.EnvFrom, managed.CredentialEnvFrom...)
+		}
+		if len(managed.CollectorVolumeMounts) > 0 {
+			container.VolumeMounts = append(container.VolumeMounts, managed.CollectorVolumeMounts...)
+		}
+	}
+
+	if collectorOptions != nil && len(collectorOptions.Env) > 0 {
+		userEnv := collectorOptions.Env
+		if managed != nil {
+			userEnv = filterNonCredentialEnv(collectorOptions.Env)
+		}
+		container.Env = append(container.Env, userEnv...)
+	}
+
+	if managed != nil {
+		container.Env = dedupeCollectorEnv(container.Env)
 	}
 
 	return container
+}
+
+func dedupeCollectorEnv(env []corev1.EnvVar) []corev1.EnvVar {
+	seen := make(map[string]struct{}, len(env))
+	out := make([]corev1.EnvVar, 0, len(env))
+	for _, item := range env {
+		if _, ok := seen[item.Name]; ok {
+			continue
+		}
+		seen[item.Name] = struct{}{}
+		out = append(out, item)
+	}
+	return out
 }
 
 // labelPod returns the labels for selecting the resources
