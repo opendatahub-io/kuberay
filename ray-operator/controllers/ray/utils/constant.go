@@ -391,6 +391,10 @@ with urllib.request.urlopen(health_url, timeout=%d) as response:
 	CollectorPodLabelKey = "ray.io/collector"
 	// CollectorPodLabelValue is the value of CollectorPodLabelKey on collector-enabled pods.
 	CollectorPodLabelValue = "true"
+	// CollectorManagedStorageLabelKey marks operator-copied storage config for the collector sidecar.
+	CollectorManagedStorageLabelKey = "ray.io/managed-collector-storage"
+	// CollectorManagedStorageLabelValue is the value of CollectorManagedStorageLabelKey.
+	CollectorManagedStorageLabelValue = "true"
 
 	// KUBERAY_VERSION is the build version of KubeRay.
 	// The version is included in the RAY_USAGE_STATS_EXTRA_TAGS environment variable

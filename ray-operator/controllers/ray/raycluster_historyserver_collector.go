@@ -11,10 +11,14 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	rayv1 "github.com/ray-project/kuberay/ray-operator/apis/ray/v1"
 	rayv1alpha1 "github.com/ray-project/kuberay/ray-operator/apis/ray/v1alpha1" //nolint:staticcheck // RayHistoryServer is intentionally introduced in the v1alpha1 API.
 	"github.com/ray-project/kuberay/ray-operator/controllers/ray/common"
+	"github.com/ray-project/kuberay/ray-operator/controllers/ray/utils"
 	"github.com/ray-project/kuberay/ray-operator/pkg/features"
 )
 
@@ -157,6 +161,10 @@ func (r *RayClusterReconciler) ensureCollectorCredentialsSecret(ctx context.Cont
 	desired.UID = ""
 	desired.CreationTimestamp = metav1.Time{}
 	desired.ManagedFields = nil
+	if desired.Labels == nil {
+		desired.Labels = make(map[string]string)
+	}
+	desired.Labels[utils.CollectorManagedStorageLabelKey] = utils.CollectorManagedStorageLabelValue
 
 	if err := controllerutil.SetOwnerReference(cluster, desired, r.Scheme); err != nil {
 		return err
@@ -171,12 +179,87 @@ func (r *RayClusterReconciler) ensureCollectorCredentialsSecret(ctx context.Cont
 		return err
 	}
 
+	if err := assertCollectorCredentialsSecretAdoptable(existing, cluster); err != nil {
+		return err
+	}
+
 	existing.Data = desired.Data
 	existing.Type = desired.Type
-	existing.Labels = desired.Labels
+	if existing.Labels == nil {
+		existing.Labels = make(map[string]string)
+	}
+	existing.Labels[utils.CollectorManagedStorageLabelKey] = utils.CollectorManagedStorageLabelValue
 	existing.Annotations = desired.Annotations
 	if err := controllerutil.SetOwnerReference(cluster, existing, r.Scheme); err != nil {
 		return err
 	}
 	return r.Update(ctx, existing)
+}
+
+// assertCollectorCredentialsSecretAdoptable refuses to mutate Secrets that are not owned by this
+// RayCluster (or previously marked as operator-managed collector credentials).
+func assertCollectorCredentialsSecretAdoptable(secret *corev1.Secret, cluster *rayv1.RayCluster) error {
+	if secret == nil || cluster == nil {
+		return nil
+	}
+	if owner := metav1.GetControllerOf(secret); owner != nil {
+		if owner.APIVersion == rayv1.SchemeGroupVersion.String() && owner.Kind == "RayCluster" && owner.UID == cluster.UID {
+			return nil
+		}
+		return fmt.Errorf("credentials secret %q is controlled by %s %q", secret.Name, owner.Kind, owner.Name)
+	}
+	if secret.Labels != nil && secret.Labels[utils.CollectorManagedStorageLabelKey] == utils.CollectorManagedStorageLabelValue {
+		return nil
+	}
+	return fmt.Errorf("credentials secret %q already exists and is not managed by RayCluster %q", secret.Name, cluster.Name)
+}
+
+func (r *RayClusterReconciler) mapRayHistoryServerToRayClusters(ctx context.Context, obj client.Object) []reconcile.Request {
+	if !features.Enabled(features.RayClusterHistoryServer) {
+		return nil
+	}
+	hs, ok := obj.(*rayv1alpha1.RayHistoryServer)
+	if !ok || hs.Name != rayHistoryServerSingletonName {
+		return nil
+	}
+
+	var clusters rayv1.RayClusterList
+	if err := r.List(ctx, &clusters); err != nil {
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(clusters.Items))
+	for i := range clusters.Items {
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Name:      clusters.Items[i].Name,
+				Namespace: clusters.Items[i].Namespace,
+			},
+		})
+	}
+	return requests
+}
+
+func rayHistoryServerCollectorWatchPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool {
+			hs, ok := e.Object.(*rayv1alpha1.RayHistoryServer)
+			return ok && hs.Name == rayHistoryServerSingletonName
+		},
+		DeleteFunc: func(e event.DeleteEvent) bool {
+			hs, ok := e.Object.(*rayv1alpha1.RayHistoryServer)
+			return ok && hs.Name == rayHistoryServerSingletonName
+		},
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldHS, okOld := e.ObjectOld.(*rayv1alpha1.RayHistoryServer)
+			newHS, okNew := e.ObjectNew.(*rayv1alpha1.RayHistoryServer)
+			if !okOld || !okNew || newHS.Name != rayHistoryServerSingletonName {
+				return false
+			}
+			if oldHS.Generation != newHS.Generation {
+				return true
+			}
+			return historyServerConfigurationValid(oldHS) != historyServerConfigurationValid(newHS)
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 }

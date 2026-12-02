@@ -5,6 +5,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	rayv1 "github.com/ray-project/kuberay/ray-operator/apis/ray/v1"
 	rayv1alpha1 "github.com/ray-project/kuberay/ray-operator/apis/ray/v1alpha1" //nolint:staticcheck // RayHistoryServer is intentionally introduced in the v1alpha1 API.
@@ -84,6 +88,51 @@ func TestBuildCollectorContainerManagedOverridesUserCredentials(t *testing.T) {
 	require.True(t, *container.SecurityContext.RunAsNonRoot)
 	require.Len(t, container.Ports, 1)
 	require.Equal(t, int32(8084), container.Ports[0].ContainerPort)
+}
+
+func TestAssertCollectorCredentialsSecretAdoptable(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, rayv1.AddToScheme(scheme))
+
+	cluster := &rayv1.RayCluster{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "workload",
+			Namespace: "team-a",
+			UID:       types.UID("cluster-uid"),
+		},
+	}
+	cluster.SetGroupVersionKind(rayv1.SchemeGroupVersion.WithKind("RayCluster"))
+
+	t.Run("owned by cluster", func(t *testing.T) {
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ray-history-storage", Namespace: "team-a"}}
+		require.NoError(t, controllerutil.SetControllerReference(cluster, secret, scheme))
+		require.NoError(t, assertCollectorCredentialsSecretAdoptable(secret, cluster))
+	})
+
+	t.Run("managed label", func(t *testing.T) {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "ray-history-storage",
+				Namespace: "team-a",
+				Labels:    map[string]string{utils.CollectorManagedStorageLabelKey: utils.CollectorManagedStorageLabelValue},
+			},
+		}
+		require.NoError(t, assertCollectorCredentialsSecretAdoptable(secret, cluster))
+	})
+
+	t.Run("foreign controller", func(t *testing.T) {
+		other := cluster.DeepCopy()
+		other.Name = "other"
+		other.UID = "other-uid"
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ray-history-storage", Namespace: "team-a"}}
+		require.NoError(t, controllerutil.SetControllerReference(other, secret, scheme))
+		require.ErrorContains(t, assertCollectorCredentialsSecretAdoptable(secret, cluster), "controlled by")
+	})
+
+	t.Run("unrelated secret", func(t *testing.T) {
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ray-history-storage", Namespace: "team-a"}}
+		require.ErrorContains(t, assertCollectorCredentialsSecretAdoptable(secret, cluster), "not managed")
+	})
 }
 
 func envMap(env []corev1.EnvVar) map[string]corev1.EnvVar {
