@@ -3,6 +3,7 @@ package utils
 import (
 	errstd "errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1049,7 +1050,12 @@ func validateCollectorOptionsOverrides(collectorOpts *rayv1.CollectorOptions) er
 		}
 	}
 
+	envNames := make([]string, 0, len(envMap))
 	for name := range envMap {
+		envNames = append(envNames, name)
+	}
+	sort.Strings(envNames)
+	for _, name := range envNames {
 		if IsCollectorCredentialEnvName(name) {
 			return fmt.Errorf("historyServerOptions.collectorOptions.env must not contain %s: storage credentials and backend configuration are sourced from the RayHistoryServer CR", name)
 		}

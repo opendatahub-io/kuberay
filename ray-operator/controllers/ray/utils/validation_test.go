@@ -3959,7 +3959,7 @@ func TestValidateCollectorOptions(t *testing.T) {
 				},
 			},
 			expectError:  true,
-			errorMessage: "historyServerOptions.collectorOptions.env must not contain STORAGE_BACKEND: storage credentials and backend configuration are sourced from the RayHistoryServer CR",
+			errorMessage: "historyServerOptions.collectorOptions.env must not contain GCS_BUCKET: storage credentials and backend configuration are sourced from the RayHistoryServer CR",
 		},
 		{
 			name: "rejects user AWS credential env",

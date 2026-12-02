@@ -2049,11 +2049,13 @@ func (r *RayClusterReconciler) SetupWithManager(mgr ctrl.Manager, reconcileConcu
 		r.options.BatchSchedulerManager.ConfigureReconciler(b)
 	}
 
-	b = b.Watches(
-		&rayv1alpha1.RayHistoryServer{},
-		handler.EnqueueRequestsFromMapFunc(r.mapRayHistoryServerToRayClusters),
-		builder.WithPredicates(rayHistoryServerCollectorWatchPredicate()),
-	)
+	if r.options.HistoryServerOperatorNamespace != "" {
+		b = b.Watches(
+			&rayv1alpha1.RayHistoryServer{},
+			handler.EnqueueRequestsFromMapFunc(r.mapRayHistoryServerToRayClusters),
+			builder.WithPredicates(rayHistoryServerCollectorWatchPredicate()),
+		)
+	}
 
 	return b.
 		WithOptions(controller.Options{

@@ -218,8 +218,9 @@ func TestBuildJobSubmitCommandWithK8sJobModeHealthWaitLoop(t *testing.T) {
 }
 
 func TestBuildJobSubmitCommandWithK8sJobModeDashboardAddressOverrides(t *testing.T) {
-	_, err := exec.LookPath("python")
-	require.NoError(t, err, "python is required to execute the generated health probe")
+	if _, err := exec.LookPath("python"); err != nil {
+		t.Skip("python is required to execute the generated health probe")
+	}
 
 	tests := []struct {
 		name         string
