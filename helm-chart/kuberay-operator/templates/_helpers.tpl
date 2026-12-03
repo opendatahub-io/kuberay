@@ -175,6 +175,14 @@ rules:
   - patch
   - update
   - watch
+{{- if .clusterScoped }}
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - get
+{{- end }}
 - apiGroups:
   - ""
   resources:
