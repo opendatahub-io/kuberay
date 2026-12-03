@@ -25,45 +25,52 @@ import (
 const rayHistoryServerSingletonName = "default"
 
 func (r *RayClusterReconciler) resolveManagedCollectorConfig(ctx context.Context, cluster *rayv1.RayCluster) (*common.ManagedCollectorConfig, error) {
-	if !features.Enabled(features.RayClusterHistoryServer) {
-		return nil, nil
+	managed, hs, err := resolveManagedCollectorConfigReader(ctx, r.APIReader, cluster, r.options.HistoryServerOperatorNamespace, r.options.HistoryServerCollectorImage)
+	if err != nil || hs == nil {
+		return managed, err
 	}
-
-	// Namespace opt-in is evaluated during every RayCluster reconcile, immediately
-	// before pod template defaulting. A namespace watch causes existing clusters
-	// to reconcile when this label changes.
-	namespace := &corev1.Namespace{}
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: cluster.Namespace}, namespace); err != nil {
-		return &common.ManagedCollectorConfig{Disabled: true}, fmt.Errorf("read RayCluster namespace: %w", err)
-	}
-	if !utils.IsCollectorOptIn(namespace.Labels) {
-		return &common.ManagedCollectorConfig{Disabled: true}, nil
-	}
-	if r.options.HistoryServerOperatorNamespace == "" {
-		// The namespace opt-in also gates explicitly configured collector options,
-		// even when no platform-managed RayHistoryServer is installed.
-		return &common.ManagedCollectorConfig{}, nil
-	}
-
-	hs := &rayv1alpha1.RayHistoryServer{}
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: rayHistoryServerSingletonName}, hs); err != nil {
-		if apierrors.IsNotFound(err) {
-			// Namespace opt-in also enables explicitly configured collector options
-			// when the platform-managed RayHistoryServer is not present.
-			return &common.ManagedCollectorConfig{}, nil
-		}
-		return &common.ManagedCollectorConfig{Disabled: true}, err
-	}
-
-	if !historyServerConfigurationValid(hs) {
-		return nil, nil
-	}
-
 	if err := r.ensureCollectorCredentialsSecret(ctx, cluster, hs); err != nil {
 		return nil, err
 	}
-
 	return buildManagedCollectorConfig(hs, r.options.HistoryServerOperatorNamespace, cluster.Namespace, r.options.HistoryServerCollectorImage)
+}
+
+// resolveManagedCollectorConfigReader resolves managed collector configuration without
+// mutating cluster namespace Secrets (for network policy and injection decisions).
+func resolveManagedCollectorConfigReader(
+	ctx context.Context,
+	reader client.Reader,
+	cluster *rayv1.RayCluster,
+	operatorNamespace,
+	collectorImage string,
+) (*common.ManagedCollectorConfig, *rayv1alpha1.RayHistoryServer, error) {
+	if !features.Enabled(features.RayClusterHistoryServer) {
+		return nil, nil, nil
+	}
+
+	namespace := &corev1.Namespace{}
+	if err := reader.Get(ctx, client.ObjectKey{Name: cluster.Namespace}, namespace); err != nil {
+		return &common.ManagedCollectorConfig{Disabled: true}, nil, fmt.Errorf("read RayCluster namespace: %w", err)
+	}
+	if !utils.IsCollectorOptIn(namespace.Labels) {
+		return &common.ManagedCollectorConfig{Disabled: true}, nil, nil
+	}
+	if operatorNamespace == "" {
+		return &common.ManagedCollectorConfig{}, nil, nil
+	}
+
+	hs := &rayv1alpha1.RayHistoryServer{}
+	if err := reader.Get(ctx, client.ObjectKey{Name: rayHistoryServerSingletonName}, hs); err != nil {
+		if apierrors.IsNotFound(err) {
+			return &common.ManagedCollectorConfig{}, nil, nil
+		}
+		return &common.ManagedCollectorConfig{Disabled: true}, nil, err
+	}
+	if !historyServerConfigurationValid(hs) {
+		return nil, nil, nil
+	}
+	managed, err := buildManagedCollectorConfig(hs, operatorNamespace, cluster.Namespace, collectorImage)
+	return managed, hs, err
 }
 
 func historyServerConfigurationValid(hs *rayv1alpha1.RayHistoryServer) bool {
