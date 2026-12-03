@@ -2,6 +2,15 @@ package utils
 
 import "strings"
 
+// IsCollectorOptIn reports whether a namespace enables managed collector injection.
+func IsCollectorOptIn(labels map[string]string) bool {
+	if labels == nil {
+		return false
+	}
+	value, ok := labels[CollectorOptInNamespaceLabelKey]
+	return ok && strings.EqualFold(strings.TrimSpace(value), "true")
+}
+
 // IsCollectorOptOut reports whether the RayCluster opts out of managed collector injection.
 func IsCollectorOptOut(labels map[string]string) bool {
 	if labels == nil {
