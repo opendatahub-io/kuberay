@@ -9,22 +9,37 @@
 CALLER_RAY_IMAGE="${KUBERAY_TEST_RAY_IMAGE:-}"
 
 # Print the cluster architecture when all nodes agree, otherwise print nothing.
-# KUBERAY_TEST_CLUSTER_ARCH skips the lookup (use it when oc is unavailable).
+# KUBERAY_TEST_CLUSTER_ARCH skips the lookup (use it when oc or kubectl is unavailable).
 detect_cluster_arch() {
     if [[ -n "${KUBERAY_TEST_CLUSTER_ARCH:-}" ]]; then
         echo "${KUBERAY_TEST_CLUSTER_ARCH}"
         return
     fi
-    if ! command -v oc >/dev/null 2>&1; then
-        echo "Warning: oc not found; cannot detect cluster architecture. Set KUBERAY_TEST_CLUSTER_ARCH to override." >&2
+
+    local cli=""
+    if command -v oc >/dev/null 2>&1; then
+        cli="oc"
+    elif command -v kubectl >/dev/null 2>&1; then
+        cli="kubectl"
+    else
+        echo "Warning: neither oc nor kubectl found; cannot detect cluster architecture. Set KUBERAY_TEST_CLUSTER_ARCH to override." >&2
         return
     fi
+
     local archs
-    archs=$(timeout 30 oc get nodes -o jsonpath='{range .items[*]}{.status.nodeInfo.architecture}{"\n"}{end}' 2>/dev/null | sort -u)
-    if [[ -n "$archs" && "$(wc -l <<< "$archs")" -eq 1 ]]; then
+    if command -v timeout >/dev/null 2>&1; then
+        archs=$(timeout 30 $cli get nodes -o jsonpath='{range .items[*]}{.status.nodeInfo.architecture}{"\n"}{end}' 2>/dev/null | grep -v '^$' | sort -u)
+    else
+        archs=$($cli get nodes -o jsonpath='{range .items[*]}{.status.nodeInfo.architecture}{"\n"}{end}' 2>/dev/null | grep -v '^$' | sort -u)
+    fi
+
+    if [[ -n "$archs" && $(wc -w <<< "$archs") -eq 1 ]]; then
         echo "$archs"
     else
-        echo "Warning: could not determine a single cluster architecture (nodes: $(tr '\n' ' ' <<< "${archs:-none}")); using .env-odh defaults." >&2
+        # Replace newlines with spaces for a clean warning message
+        local formatted_archs
+        formatted_archs=$(echo "$archs" | tr '\n' ' ' | xargs)
+        echo "Warning: could not determine a single cluster architecture (nodes: ${formatted_archs:-none}); using .env-odh defaults." >&2
     fi
 }
 
