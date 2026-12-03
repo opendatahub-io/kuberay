@@ -1,9 +1,50 @@
 #!/bin/bash
 
+# Precedence for settings (highest first):
+#   1. values supplied by the caller (podman --env-file / -e, e.g. Jenkins)
+#   2. .env-odh-<arch> for the cluster architecture (only when all nodes agree)
+#   3. .env-odh defaults
+# Without step 1, sourcing the files below would overwrite the caller's
+# KUBERAY_TEST_RAY_IMAGE.
+CALLER_RAY_IMAGE="${KUBERAY_TEST_RAY_IMAGE:-}"
+
+# Print the cluster architecture when all nodes agree, otherwise print nothing.
+# KUBERAY_TEST_CLUSTER_ARCH skips the lookup (use it when oc is unavailable).
+detect_cluster_arch() {
+    if [[ -n "${KUBERAY_TEST_CLUSTER_ARCH:-}" ]]; then
+        echo "${KUBERAY_TEST_CLUSTER_ARCH}"
+        return
+    fi
+    if ! command -v oc >/dev/null 2>&1; then
+        echo "Warning: oc not found; cannot detect cluster architecture. Set KUBERAY_TEST_CLUSTER_ARCH to override." >&2
+        return
+    fi
+    local archs
+    archs=$(timeout 30 oc get nodes -o jsonpath='{range .items[*]}{.status.nodeInfo.architecture}{"\n"}{end}' 2>/dev/null | sort -u)
+    if [[ -n "$archs" && "$(wc -l <<< "$archs")" -eq 1 ]]; then
+        echo "$archs"
+    else
+        echo "Warning: could not determine a single cluster architecture (nodes: $(tr '\n' ' ' <<< "${archs:-none}")); using .env-odh defaults." >&2
+    fi
+}
+
 set -o allexport
 # shellcheck disable=SC1091
 source .env-odh
+
+CLUSTER_ARCH="$(detect_cluster_arch)"
+echo "Cluster architecture: ${CLUSTER_ARCH:-unknown}"
+if [[ -n "$CLUSTER_ARCH" && -f ".env-odh-${CLUSTER_ARCH}" ]]; then
+    echo "Applying architecture-specific settings from .env-odh-${CLUSTER_ARCH}"
+    # shellcheck disable=SC1090
+    source ".env-odh-${CLUSTER_ARCH}"
+fi
+
+if [[ -n "$CALLER_RAY_IMAGE" ]]; then
+    KUBERAY_TEST_RAY_IMAGE="$CALLER_RAY_IMAGE"
+fi
 set +o allexport
+echo "Ray image: ${KUBERAY_TEST_RAY_IMAGE:-<unset>}"
 
 # Jenkins shift-left: podman --userns=keep-id --user <agent-uid>.
 # WORKDIR /kuberay/tests is root-owned; Go defaults GOCACHE to
