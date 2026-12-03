@@ -28,16 +28,30 @@ func (r *RayClusterReconciler) resolveManagedCollectorConfig(ctx context.Context
 	if !features.Enabled(features.RayClusterHistoryServer) {
 		return nil, nil
 	}
+
+	// Namespace opt-in is evaluated during every RayCluster reconcile, immediately
+	// before pod template defaulting. Existing Pods are intentionally left alone.
+	namespace := &corev1.Namespace{}
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: cluster.Namespace}, namespace); err != nil {
+		return &common.ManagedCollectorConfig{Disabled: true}, fmt.Errorf("read RayCluster namespace: %w", err)
+	}
+	if !utils.IsCollectorOptIn(namespace.Labels) {
+		return &common.ManagedCollectorConfig{Disabled: true}, nil
+	}
 	if r.options.HistoryServerOperatorNamespace == "" {
-		return nil, nil
+		// The namespace opt-in also gates explicitly configured collector options,
+		// even when no platform-managed RayHistoryServer is installed.
+		return &common.ManagedCollectorConfig{}, nil
 	}
 
 	hs := &rayv1alpha1.RayHistoryServer{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: rayHistoryServerSingletonName}, hs); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, nil
+			// Namespace opt-in also enables explicitly configured collector options
+			// when the platform-managed RayHistoryServer is not present.
+			return &common.ManagedCollectorConfig{}, nil
 		}
-		return nil, err
+		return &common.ManagedCollectorConfig{Disabled: true}, err
 	}
 
 	if !historyServerConfigurationValid(hs) {

@@ -16,6 +16,8 @@ type ManagedCollectorConfig struct {
 	CollectorVolumeMounts []corev1.VolumeMount
 	PodVolumes            []corev1.Volume
 	DefaultImage          string
+	// Disabled prevents collector injection when the namespace has not opted in.
+	Disabled bool
 }
 
 func collectorInjectionEnabled(instance rayv1.RayCluster, managed *ManagedCollectorConfig) bool {
@@ -23,6 +25,9 @@ func collectorInjectionEnabled(instance rayv1.RayCluster, managed *ManagedCollec
 		return false
 	}
 	if utils.IsCollectorOptOut(instance.Labels) {
+		return false
+	}
+	if managed != nil && managed.Disabled {
 		return false
 	}
 	if managed != nil {

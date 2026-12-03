@@ -50,6 +50,25 @@ func TestBuildManagedCollectorConfigS3(t *testing.T) {
 	require.Equal(t, "true", env["S3FORCE_PATH_STYLE"].Value)
 }
 
+func TestIsCollectorOptIn(t *testing.T) {
+	tests := []struct {
+		name   string
+		labels map[string]string
+		want   bool
+	}{
+		{name: "missing", want: false},
+		{name: "true", labels: map[string]string{utils.CollectorOptInNamespaceLabelKey: "true"}, want: true},
+		{name: "case insensitive", labels: map[string]string{utils.CollectorOptInNamespaceLabelKey: " TRUE "}, want: true},
+		{name: "false", labels: map[string]string{utils.CollectorOptInNamespaceLabelKey: "false"}, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, utils.IsCollectorOptIn(tt.labels))
+		})
+	}
+}
+
 func TestBuildCollectorContainerManagedOverridesUserCredentials(t *testing.T) {
 	features.SetFeatureGateDuringTest(t, features.RayClusterHistoryServer, true)
 

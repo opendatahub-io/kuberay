@@ -385,6 +385,8 @@ with urllib.request.urlopen(health_url, timeout=%d) as response:
 	// CollectorContainerName is the default name of the history server collector container.
 	CollectorContainerName = "ray-history-collector"
 
+	// CollectorOptInNamespaceLabelKey enables history-server collector injection for RayClusters in a namespace.
+	CollectorOptInNamespaceLabelKey = "ray.opendatahub.io/collector-optin"
 	// CollectorOptOutLabelKey opts a RayCluster out of managed history-server collector injection.
 	CollectorOptOutLabelKey = "ray.opendatahub.io/collector-optout"
 	// CollectorPodLabelKey marks pods that carry an injected history-server collector sidecar.
