@@ -182,6 +182,8 @@ rules:
   - namespaces
   verbs:
   - get
+  - list
+  - watch
 {{- end }}
 - apiGroups:
   - ""

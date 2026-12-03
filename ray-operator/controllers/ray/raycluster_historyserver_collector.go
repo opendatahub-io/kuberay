@@ -30,7 +30,8 @@ func (r *RayClusterReconciler) resolveManagedCollectorConfig(ctx context.Context
 	}
 
 	// Namespace opt-in is evaluated during every RayCluster reconcile, immediately
-	// before pod template defaulting. Existing Pods are intentionally left alone.
+	// before pod template defaulting. A namespace watch causes existing clusters
+	// to reconcile when this label changes.
 	namespace := &corev1.Namespace{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: cluster.Namespace}, namespace); err != nil {
 		return &common.ManagedCollectorConfig{Disabled: true}, fmt.Errorf("read RayCluster namespace: %w", err)
@@ -251,6 +252,42 @@ func (r *RayClusterReconciler) mapRayHistoryServerToRayClusters(ctx context.Cont
 		})
 	}
 	return requests
+}
+
+func (r *RayClusterReconciler) mapNamespaceToRayClusters(ctx context.Context, obj client.Object) []reconcile.Request {
+	namespace, ok := obj.(*corev1.Namespace)
+	if !ok {
+		return nil
+	}
+
+	var clusters rayv1.RayClusterList
+	if err := r.List(ctx, &clusters, client.InNamespace(namespace.Name)); err != nil {
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(clusters.Items))
+	for i := range clusters.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
+			Name:      clusters.Items[i].Name,
+			Namespace: clusters.Items[i].Namespace,
+		}})
+	}
+	return requests
+}
+
+func collectorNamespaceWatchPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return false },
+		DeleteFunc: func(event.DeleteEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldNamespace, okOld := e.ObjectOld.(*corev1.Namespace)
+			newNamespace, okNew := e.ObjectNew.(*corev1.Namespace)
+			if !okOld || !okNew {
+				return false
+			}
+			return utils.IsCollectorOptIn(oldNamespace.Labels) != utils.IsCollectorOptIn(newNamespace.Labels)
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 }
 
 func rayHistoryServerCollectorWatchPredicate() predicate.Predicate {

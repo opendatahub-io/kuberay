@@ -20,7 +20,9 @@ type ManagedCollectorConfig struct {
 	Disabled bool
 }
 
-func collectorInjectionEnabled(instance rayv1.RayCluster, managed *ManagedCollectorConfig) bool {
+// CollectorInjectionEnabled reports whether a collector should be present in a
+// RayCluster pod built from the current cluster and managed configuration.
+func CollectorInjectionEnabled(instance rayv1.RayCluster, managed *ManagedCollectorConfig) bool {
 	if !features.Enabled(features.RayClusterHistoryServer) {
 		return false
 	}
@@ -43,7 +45,7 @@ func injectCollectorSidecar(
 	fqdnRayIP string,
 	managed *ManagedCollectorConfig,
 ) {
-	if !collectorInjectionEnabled(instance, managed) {
+	if !CollectorInjectionEnabled(instance, managed) {
 		return
 	}
 

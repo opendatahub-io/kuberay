@@ -46,6 +46,8 @@ tests:
               - namespaces
             verbs:
               - get
+              - list
+              - watch
 
   - it: Should include scheduling.k8s.io rules for Kubernetes WAS v1alpha2
     set:

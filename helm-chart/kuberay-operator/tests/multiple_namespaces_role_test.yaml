@@ -69,3 +69,5 @@ tests:
               - namespaces
             verbs:
               - get
+              - list
+              - watch

@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	rayv1 "github.com/ray-project/kuberay/ray-operator/apis/ray/v1"
 	rayv1alpha1 "github.com/ray-project/kuberay/ray-operator/apis/ray/v1alpha1" //nolint:staticcheck // RayHistoryServer is intentionally introduced in the v1alpha1 API.
@@ -67,6 +68,16 @@ func TestIsCollectorOptIn(t *testing.T) {
 			require.Equal(t, tt.want, utils.IsCollectorOptIn(tt.labels))
 		})
 	}
+}
+
+func TestCollectorNamespaceWatchPredicate(t *testing.T) {
+	p := collectorNamespaceWatchPredicate()
+	oldNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}
+	newNamespace := oldNamespace.DeepCopy()
+	newNamespace.Labels = map[string]string{utils.CollectorOptInNamespaceLabelKey: "true"}
+
+	require.True(t, p.Update(event.UpdateEvent{ObjectOld: oldNamespace, ObjectNew: newNamespace}))
+	require.False(t, p.Update(event.UpdateEvent{ObjectOld: newNamespace, ObjectNew: newNamespace.DeepCopy()}))
 }
 
 func TestBuildCollectorContainerManagedOverridesUserCredentials(t *testing.T) {
