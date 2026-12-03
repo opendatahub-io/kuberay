@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	rayv1 "github.com/ray-project/kuberay/ray-operator/apis/ray/v1"
 	rayv1alpha1 "github.com/ray-project/kuberay/ray-operator/apis/ray/v1alpha1" //nolint:staticcheck // RayHistoryServer is intentionally introduced in the v1alpha1 API.
@@ -48,6 +49,35 @@ func TestBuildManagedCollectorConfigS3(t *testing.T) {
 	require.Equal(t, "history", env["S3_BUCKET"].Value)
 	require.Equal(t, "eu-west-1", env["S3_REGION"].Value)
 	require.Equal(t, "true", env["S3FORCE_PATH_STYLE"].Value)
+}
+
+func TestIsCollectorOptIn(t *testing.T) {
+	tests := []struct {
+		name   string
+		labels map[string]string
+		want   bool
+	}{
+		{name: "missing", want: false},
+		{name: "true", labels: map[string]string{utils.CollectorOptInNamespaceLabelKey: "true"}, want: true},
+		{name: "case insensitive", labels: map[string]string{utils.CollectorOptInNamespaceLabelKey: " TRUE "}, want: true},
+		{name: "false", labels: map[string]string{utils.CollectorOptInNamespaceLabelKey: "false"}, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, utils.IsCollectorOptIn(tt.labels))
+		})
+	}
+}
+
+func TestCollectorNamespaceWatchPredicate(t *testing.T) {
+	p := collectorNamespaceWatchPredicate()
+	oldNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}
+	newNamespace := oldNamespace.DeepCopy()
+	newNamespace.Labels = map[string]string{utils.CollectorOptInNamespaceLabelKey: "true"}
+
+	require.True(t, p.Update(event.UpdateEvent{ObjectOld: oldNamespace, ObjectNew: newNamespace}))
+	require.False(t, p.Update(event.UpdateEvent{ObjectOld: newNamespace, ObjectNew: newNamespace.DeepCopy()}))
 }
 
 func TestBuildCollectorContainerManagedOverridesUserCredentials(t *testing.T) {

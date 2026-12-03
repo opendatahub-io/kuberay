@@ -110,6 +110,7 @@ type RayClusterReconcilerOptions struct {
 // +kubebuilder:rbac:groups=core,resources=pods/status,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=pods/resize,verbs=patch
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=ray.io,resources=rayhistoryservers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
@@ -968,6 +969,29 @@ func (r *RayClusterReconciler) reconcilePods(ctx context.Context, instance *rayv
 		// (suspendStatus != rayv1.RayClusterSuspending) is always true here because it has been checked above.
 		if instance.Spec.Suspend != nil && *instance.Spec.Suspend {
 			return nil // stop reconcilePods because the cluster is going to suspend.
+		}
+	}
+
+	// Pods are immutable. If the namespace opt-in state changes, delete the
+	// existing RayCluster pods so the normal pod builders recreate them with the
+	// current collector decision.
+	managedCollector, err := r.resolveManagedCollectorConfig(ctx, instance)
+	if err != nil {
+		return err
+	}
+	collectorExpected := common.CollectorInjectionEnabled(*instance, managedCollector)
+	allPods := corev1.PodList{}
+	if err := r.List(ctx, &allPods, common.RayClusterAllPodsAssociationOptions(instance).ToListOptions()...); err != nil {
+		return err
+	}
+	for _, pod := range allPods.Items {
+		collectorPresent := pod.Labels[utils.CollectorPodLabelKey] == utils.CollectorPodLabelValue
+		if collectorPresent != collectorExpected {
+			logger.Info("Deleting RayCluster Pods because collector injection state changed", "pod", pod.Name, "collectorExpected", collectorExpected)
+			if _, err := r.deleteAllPods(ctx, common.RayClusterAllPodsAssociationOptions(instance)); err != nil {
+				return fmt.Errorf("failed deleting RayCluster Pods after collector injection state changed: %w", err)
+			}
+			return fmt.Errorf("collector injection state changed; deleted RayCluster Pods")
 		}
 	}
 
@@ -2045,6 +2069,13 @@ func (r *RayClusterReconciler) SetupWithManager(mgr ctrl.Manager, reconcileConcu
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.PersistentVolumeClaim{})
+	if features.Enabled(features.RayClusterHistoryServer) {
+		b = b.Watches(
+			&corev1.Namespace{},
+			handler.EnqueueRequestsFromMapFunc(r.mapNamespaceToRayClusters),
+			builder.WithPredicates(collectorNamespaceWatchPredicate()),
+		)
+	}
 	if r.options.BatchSchedulerManager != nil {
 		r.options.BatchSchedulerManager.ConfigureReconciler(b)
 	}

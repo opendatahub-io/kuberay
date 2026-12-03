@@ -32,6 +32,23 @@ tests:
           kind: ClusterRole
           name: kuberay-operator
 
+  - it: Should allow the ClusterRole to read namespace labels
+    set:
+      rbacEnable: true
+      singleNamespaceInstall: false
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - ""
+            resources:
+              - namespaces
+            verbs:
+              - get
+              - list
+              - watch
+
   - it: Should include scheduling.k8s.io rules for Kubernetes WAS v1alpha2
     set:
       rbacEnable: true
