@@ -106,6 +106,7 @@ func (r *CollectorNetworkPolicyController) SetupWithManager(mgr ctrl.Manager, re
 		return nil
 	}
 	b := ctrl.NewControllerManagedBy(mgr).
+		Named("collector-network-policy").
 		For(&rayv1.RayCluster{}, builder.WithPredicates(
 			collectorNetworkPolicyClusterPredicate(),
 		))
