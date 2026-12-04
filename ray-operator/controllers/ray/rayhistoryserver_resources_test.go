@@ -19,7 +19,7 @@ func TestHistoryServerResourcesSecureExposure(t *testing.T) {
 	input := historyServerInputs{Namespace: "operator", Image: "history:tested", ProxyImage: "proxy:tested", TLSSecretName: "serving-cert", Revision: "revision-1", ProxyTLSArgs: []string{"--tls-min-version=VersionTLS12"}, Env: []corev1.EnvVar{{Name: "AWS_SECRET_ACCESS_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "source"}, Key: "AWS_SECRET_ACCESS_KEY"}}}}}
 	objects, err := historyServerResources(hs, input)
 	require.NoError(t, err)
-	require.Len(t, objects, 6)
+	require.Len(t, objects, 7)
 	for _, object := range objects {
 		switch obj := object.(type) {
 		case *corev1.Service:
@@ -52,17 +52,20 @@ func TestHistoryServerResourcesSecureExposure(t *testing.T) {
 				}
 			}
 		case *networkingv1.NetworkPolicy:
-			require.Len(t, obj.Spec.Ingress, 1)
-			require.Len(t, obj.Spec.Ingress[0].Ports, 1)
-			require.EqualValues(t, 8443, obj.Spec.Ingress[0].Ports[0].Port.IntVal)
-			ports := []int32{}
-			for _, port := range obj.Spec.Egress[0].Ports {
-				ports = append(ports, port.Port.IntVal)
+			require.Equal(t, map[string]string{"app.kubernetes.io/name": "ray-history-server"}, obj.Spec.PodSelector.MatchLabels)
+			if obj.Name == "ray-history-server-ingress" {
+				require.Len(t, obj.Spec.Ingress, 1)
+				require.EqualValues(t, 8443, obj.Spec.Ingress[0].Ports[0].Port.IntVal)
+			} else {
+				ports := []int32{}
+				for _, port := range obj.Spec.Egress[0].Ports {
+					ports = append(ports, port.Port.IntVal)
+				}
+				require.Contains(t, ports, int32(9443))
+				require.Contains(t, ports, int32(6443))
+				require.Contains(t, ports, int32(5353))
+				require.NotContains(t, ports, int32(8080))
 			}
-			require.Contains(t, ports, int32(9443))
-			require.Contains(t, ports, int32(6443))
-			require.Contains(t, ports, int32(5353))
-			require.NotContains(t, ports, int32(8080))
 		case *corev1.ConfigMap:
 			require.Contains(t, obj.Data["config.yaml"], "verb: access")
 			require.Contains(t, obj.Data["config.yaml"], "resource: rayhistoryservers")

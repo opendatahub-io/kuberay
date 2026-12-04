@@ -100,10 +100,18 @@ func historyServerResources(hs *rayv1alpha1.RayHistoryServer, in historyServerIn
 	if err != nil {
 		return nil, err
 	}
-	policy := &networkingv1.NetworkPolicy{ObjectMeta: metadata(name), Spec: networkingv1.NetworkPolicySpec{
-		PodSelector: metav1.LabelSelector{MatchLabels: labels()}, PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
-		Ingress: []networkingv1.NetworkPolicyIngressRule{{Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: new(intstr.FromInt32(8443))}}}},
-		Egress:  []networkingv1.NetworkPolicyEgressRule{{Ports: ports}},
+	servingPort := networkingv1.NetworkPolicyPort{Protocol: ptr.To(corev1.ProtocolTCP), Port: new(intstr.FromInt32(8443))}
+	policySelector := metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": name}}
+	ingressPolicy := &networkingv1.NetworkPolicy{ObjectMeta: metadata(name + "-ingress"), Spec: networkingv1.NetworkPolicySpec{
+		PodSelector: policySelector, PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+		// Keep the serving endpoint available to normal History Server clients,
+		// including dashboard traffic through the OpenShift ingress/router. A
+		// port-only rule also permits monitoring namespaces to scrape the endpoint.
+		Ingress: []networkingv1.NetworkPolicyIngressRule{{Ports: []networkingv1.NetworkPolicyPort{servingPort}}},
+	}}
+	egressPolicy := &networkingv1.NetworkPolicy{ObjectMeta: metadata(name + "-egress"), Spec: networkingv1.NetworkPolicySpec{
+		PodSelector: policySelector, PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+		Egress: []networkingv1.NetworkPolicyEgressRule{{Ports: ports}},
 	}}
 	binding := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: name + "-auth-delegator", Labels: labels()},
@@ -111,7 +119,7 @@ func historyServerResources(hs *rayv1alpha1.RayHistoryServer, in historyServerIn
 		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: name, Namespace: in.Namespace}},
 	}
 	// Policy/auth must exist before publishing the Service or creating Pods.
-	return []client.Object{&corev1.ServiceAccount{ObjectMeta: metadata(name)}, config, binding, policy, service, deployment}, nil
+	return []client.Object{&corev1.ServiceAccount{ObjectMeta: metadata(name)}, config, binding, ingressPolicy, egressPolicy, service, deployment}, nil
 }
 
 func historyServerEgressPorts(hs *rayv1alpha1.RayHistoryServer) ([]networkingv1.NetworkPolicyPort, error) {
