@@ -19,7 +19,8 @@ func TestHistoryServerResourcesSecureExposure(t *testing.T) {
 	input := historyServerInputs{Namespace: "operator", Image: "history:tested", ProxyImage: "proxy:tested", TLSSecretName: "serving-cert", Revision: "revision-1", ProxyTLSArgs: []string{"--tls-min-version=VersionTLS12"}, Env: []corev1.EnvVar{{Name: "AWS_SECRET_ACCESS_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "source"}, Key: "AWS_SECRET_ACCESS_KEY"}}}}}
 	objects, err := historyServerResources(hs, input)
 	require.NoError(t, err)
-	require.Len(t, objects, 6)
+	require.Len(t, objects, 7)
+	policies := map[string]*networkingv1.NetworkPolicy{}
 	for _, object := range objects {
 		switch obj := object.(type) {
 		case *corev1.Service:
@@ -52,17 +53,8 @@ func TestHistoryServerResourcesSecureExposure(t *testing.T) {
 				}
 			}
 		case *networkingv1.NetworkPolicy:
-			require.Len(t, obj.Spec.Ingress, 1)
-			require.Len(t, obj.Spec.Ingress[0].Ports, 1)
-			require.EqualValues(t, 8443, obj.Spec.Ingress[0].Ports[0].Port.IntVal)
-			ports := []int32{}
-			for _, port := range obj.Spec.Egress[0].Ports {
-				ports = append(ports, port.Port.IntVal)
-			}
-			require.Contains(t, ports, int32(9443))
-			require.Contains(t, ports, int32(6443))
-			require.Contains(t, ports, int32(5353))
-			require.NotContains(t, ports, int32(8080))
+			require.Equal(t, map[string]string{"app.kubernetes.io/name": "ray-history-server"}, obj.Spec.PodSelector.MatchLabels)
+			policies[obj.Name] = obj
 		case *corev1.ConfigMap:
 			require.Contains(t, obj.Data["config.yaml"], "verb: access")
 			require.Contains(t, obj.Data["config.yaml"], "resource: rayhistoryservers")
@@ -77,6 +69,28 @@ func TestHistoryServerResourcesSecureExposure(t *testing.T) {
 			require.Equal(t, "operator", obj.Subjects[0].Namespace)
 		}
 	}
+
+	require.Len(t, policies, 2)
+	ingress, ok := policies["ray-history-server-ingress"]
+	require.True(t, ok)
+	require.Equal(t, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}, ingress.Spec.PolicyTypes)
+	require.Len(t, ingress.Spec.Ingress, 1)
+	require.Len(t, ingress.Spec.Ingress[0].Ports, 1)
+	require.Equal(t, corev1.ProtocolTCP, *ingress.Spec.Ingress[0].Ports[0].Protocol)
+	require.EqualValues(t, 8443, ingress.Spec.Ingress[0].Ports[0].Port.IntVal)
+
+	egress, ok := policies["ray-history-server-egress"]
+	require.True(t, ok)
+	require.Equal(t, []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, egress.Spec.PolicyTypes)
+	require.Empty(t, egress.Spec.Ingress)
+	ports := []int32{}
+	for _, port := range egress.Spec.Egress[0].Ports {
+		ports = append(ports, port.Port.IntVal)
+	}
+	require.Contains(t, ports, int32(9443))
+	require.Contains(t, ports, int32(6443))
+	require.Contains(t, ports, int32(5353))
+	require.NotContains(t, ports, int32(8080))
 }
 
 func TestHistoryServerResourceOverrides(t *testing.T) {
