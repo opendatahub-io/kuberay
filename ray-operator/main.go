@@ -381,6 +381,10 @@ func main() {
 		exitOnError(ray.NewRayHistoryServerController(mgr, historyServerNamespace,
 			os.Getenv("RELATED_IMAGE_RAY_HISTORY_SERVER"), proxyTLSArgs).SetupWithManager(mgr, config.ReconcileConcurrency),
 			"unable to create controller", "controller", "RayHistoryServer")
+		exitOnError(ray.NewCollectorNetworkPolicyController(mgr, historyServerOperatorNamespace,
+			os.Getenv("RELATED_IMAGE_RAY_HISTORY_COLLECTOR")).SetupWithManager(mgr, config.ReconcileConcurrency),
+			"unable to create controller", "controller", "CollectorNetworkPolicy")
+		setupLog.Info("CollectorNetworkPolicy controller registered")
 	}
 
 	if features.Enabled(features.RayClusterMTLS) {
