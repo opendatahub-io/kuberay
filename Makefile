@@ -1,6 +1,7 @@
 # Image tag for image containing e2e tests
 E2E_TEST_IMAGE_VERSION ?= latest
 E2E_TEST_IMAGE ?= quay.io/opendatahub/kuberay-tests:${E2E_TEST_IMAGE_VERSION}
+PLATFORMS ?= linux/amd64
 
 # Build the test image
 .PHONY: build-test-image
@@ -20,7 +21,7 @@ build-test-image:
 	@scripts/update-resources -scenario build-image ray-operator/test/e2eautoscaler/support.go
 	@echo "Resource requirements updated successfully using Go AST."
 	# Build the Docker image using podman
-	podman build --platform linux/amd64 -f ray-operator/images/tests/Dockerfile -t $(E2E_TEST_IMAGE) .
+	podman build --platform $(PLATFORMS) -f ray-operator/images/tests/Dockerfile -t $(E2E_TEST_IMAGE) .
 	# Confirm that the resources/ limits were updated
 	@echo "=== Contents of support.go (resource values) ==="
 	@grep -n 'resource\.MustParse(' ray-operator/test/support/support.go | grep -E '"(500m|1000m|2000m|1G|3G|6G|10G)"'
