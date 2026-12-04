@@ -397,6 +397,12 @@ with urllib.request.urlopen(health_url, timeout=%d) as response:
 	CollectorManagedStorageLabelKey = "ray.io/managed-collector-storage"
 	// CollectorManagedStorageLabelValue is the value of CollectorManagedStorageLabelKey.
 	CollectorManagedStorageLabelValue = "true"
+	// CollectorEgressNetworkPolicyName is the per-namespace NetworkPolicy for collector egress.
+	CollectorEgressNetworkPolicyName = "ray-collector-egress"
+	// CollectorNetworkPolicyLabelKey marks operator-managed collector egress policies.
+	CollectorNetworkPolicyLabelKey = "ray.io/collector-egress-networkpolicy"
+	// CollectorNetworkPolicyLabelValue is the value of CollectorNetworkPolicyLabelKey.
+	CollectorNetworkPolicyLabelValue = "true"
 
 	// KUBERAY_VERSION is the build version of KubeRay.
 	// The version is included in the RAY_USAGE_STATS_EXTRA_TAGS environment variable
