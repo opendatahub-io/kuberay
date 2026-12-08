@@ -32,9 +32,12 @@
 
 ## Manifest fixes applied for green lint
 
-- RBAC: drop hardcoded `redhat-ods-applications` subject namespace on configmap/gateway `ClusterRoleBinding` fragments so Kustomize namespace transformation matches the operator `ServiceAccount`
+- RBAC: drop hardcoded `redhat-ods-applications` subject namespace on configmap/gateway
+  `ClusterRoleBinding` fragments so Kustomize namespace transformation matches the operator
+  `ServiceAccount`
 - Operator webhooks profile: include `../network-policy` for controller isolation
-- API server bases: `ClusterIP` services, pod/container `securityContext`, probes for security-proxy, `NetworkPolicy`, subject namespaces completed by Kustomize
+- API server bases: `ClusterIP` services, pod/container `securityContext`, probes for
+  security-proxy, `NetworkPolicy`, subject namespaces completed by Kustomize
 - Prometheus: `ServiceMonitor` namespace selector aligned with `ray-system`
 
 ## Custom check evidence
