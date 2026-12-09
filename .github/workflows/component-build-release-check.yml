@@ -1,0 +1,126 @@
+name: Component build release check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.tekton/odh-kuberay-operator-controller-*.yaml'
+      - 'ray-operator/**'
+      - 'helm-chart/kuberay-operator/**'
+      - 'scripts/validate-build.sh'
+      - 'scripts/openshift_kustomize_test.py'
+      - '.github/workflows/component-build-release-check.yml'
+      - 'docs/component-build-release-check.md'
+  workflow_dispatch:
+    inputs:
+      run_kind:
+        description: Deploy operator to ephemeral Kind cluster after image build
+        type: boolean
+        default: false
+      skip_docker:
+        description: Skip Docker build (hermetic + manifests only)
+        type: boolean
+        default: false
+
+concurrency:
+  group: component-build-release-check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  COMPONENT: odh-kuberay-operator-controller
+  CONTEXT_DIR: ray-operator
+  DOCKERFILE: Dockerfile.rhoai
+  IMAGE_REF: localhost/odh-kuberay-operator-controller:pr-${{ github.event.pull_request.number || github.run_id }}
+
+jobs:
+  changes:
+    name: Detect relevance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run_check: ${{ steps.decide.outputs.run_check }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.2
+
+      - name: Decide whether to run
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_TITLE: ${{ github.event.pull_request.title || '' }}
+          PR_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          run_check=true
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            if [[ "${PR_DRAFT}" == "true" ]]; then
+              run_check=false
+            fi
+            if [[ "${PR_TITLE}" == *"[skip build-check]"* ]]; then
+              run_check=false
+            fi
+            if [[ "${PR_LABELS}" == *"skip-build-check"* ]]; then
+              run_check=false
+            fi
+          fi
+          echo "run_check=${run_check}" >> "${GITHUB_OUTPUT}"
+
+  validate:
+    name: Validate Konflux-equivalent build
+    needs: changes
+    if: needs.changes.outputs.run_check == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.2
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+          cache-dependency-path: ray-operator/go.sum
+
+      - uses: azure/setup-kubectl@v4
+
+      - name: Install pytest
+        run: pip install --quiet pyyaml pytest
+
+      - name: Run validate-build.sh
+        env:
+          COMMIT_SHA1: ${{ github.sha }}
+          SKIP_DOCKER: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_docker && '1' || '0' }}
+          RUN_KIND: ${{ github.event_name == 'workflow_dispatch' && inputs.run_kind && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/validate-build.sh
+          ./scripts/validate-build.sh 2>&1 | tee component-build-release-check.log
+
+      - name: Upload validation log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: component-build-release-check-log
+          path: component-build-release-check.log
+          retention-days: 14
+
+  summary:
+    name: Build Validation Summary
+    runs-on: ubuntu-24.04
+    needs: [changes, validate]
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Aggregate result
+        run: |
+          set -euo pipefail
+          if [[ "${{ needs.changes.outputs.run_check }}" != "true" ]]; then
+            echo "Skipped: PR not relevant or opted out."
+            exit 0
+          fi
+          if [[ "${{ needs.validate.result }}" != "success" ]]; then
+            echo "::error::Build validation failed or was cancelled."
+            exit 1
+          fi
+          echo "Build validation passed."
