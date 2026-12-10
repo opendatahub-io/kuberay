@@ -32,13 +32,13 @@ var _ admission.Validator[*rayv1.RayJob] = &RayJobWebhook{}
 // ValidateCreate implements admission.Validator so a webhook will be registered for the type
 func (w *RayJobWebhook) ValidateCreate(_ context.Context, rayJob *rayv1.RayJob) (admission.Warnings, error) {
 	rayJobLog.Info("validate create", "name", rayJob.Name)
-	return nil, w.validateRayJob(rayJob)
+	return nil, w.validateRayJob(rayJob, nil)
 }
 
 // ValidateUpdate implements admission.Validator so a webhook will be registered for the type
-func (w *RayJobWebhook) ValidateUpdate(_ context.Context, _ *rayv1.RayJob, rayJob *rayv1.RayJob) (admission.Warnings, error) {
+func (w *RayJobWebhook) ValidateUpdate(_ context.Context, oldRayJob *rayv1.RayJob, rayJob *rayv1.RayJob) (admission.Warnings, error) {
 	rayJobLog.Info("validate update", "name", rayJob.Name)
-	return nil, w.validateRayJob(rayJob)
+	return nil, w.validateRayJob(rayJob, oldRayJob)
 }
 
 // ValidateDelete implements admission.Validator so a webhook will be registered for the type
@@ -46,12 +46,15 @@ func (w *RayJobWebhook) ValidateDelete(_ context.Context, _ *rayv1.RayJob) (admi
 	return nil, nil
 }
 
-func (w *RayJobWebhook) validateRayJob(rayJob *rayv1.RayJob) error {
+func (w *RayJobWebhook) validateRayJob(rayJob, oldRayJob *rayv1.RayJob) error {
 	var allErrs field.ErrorList
 
 	if err := utils.ValidateRayJobMetadata(rayJob.ObjectMeta); err != nil {
 		allErrs = append(allErrs, field.Invalid(field.NewPath("metadata").Child("name"), rayJob.Name, err.Error()))
 	}
+
+	// RHOAI-specific (CARRY: RHAI-59112): user labels cannot override pod identity.
+	allErrs = append(allErrs, utils.ValidateRayJobPodOriginLabels(rayJob, oldRayJob)...)
 
 	if len(allErrs) == 0 {
 		return nil
