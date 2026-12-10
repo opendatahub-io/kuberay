@@ -3,6 +3,7 @@ package utils
 import (
 	errstd "errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -261,11 +262,10 @@ func ValidateRayClusterSpec(spec *rayv1.RayClusterSpec, annotations map[string]s
 		if !features.Enabled(features.RayClusterHistoryServer) {
 			return fmt.Errorf("RayClusterHistoryServer feature gate is not enabled")
 		}
-		if spec.HistoryServerOptions.CollectorOptions == nil {
-			return fmt.Errorf("historyServerOptions.collectorOptions must be set")
-		}
-		if err := validateCollectorOptions(spec.HistoryServerOptions.CollectorOptions); err != nil {
-			return err
+		if spec.HistoryServerOptions.CollectorOptions != nil {
+			if err := validateCollectorOptionsOverrides(spec.HistoryServerOptions.CollectorOptions); err != nil {
+				return err
+			}
 		}
 		for _, headPodContainer := range spec.HeadGroupSpec.Template.Spec.Containers {
 			if headPodContainer.Name == CollectorContainerName {
@@ -1023,22 +1023,14 @@ func validateWorkerGroupIdleTimeout(workerGroup rayv1.WorkerGroupSpec, spec *ray
 	return fmt.Errorf("worker group %s: idleTimeoutSeconds is set, but autoscaler v2 is not enabled. Please set .spec.autoscalerOptions.version to 'v2' (or set %s environment variable to 'true' in the head pod if using KubeRay < 1.4.0)", workerGroup.GroupName, RAY_ENABLE_AUTOSCALER_V2)
 }
 
-func validateCollectorOptions(collectorOpts *rayv1.CollectorOptions) error {
+func validateCollectorOptionsOverrides(collectorOpts *rayv1.CollectorOptions) error {
 	if collectorOpts == nil {
 		return nil
-	}
-	if collectorOpts.Image == nil || *collectorOpts.Image == "" {
-		return fmt.Errorf("historyServerOptions.collectorOptions.image must be set")
 	}
 
 	envMap := make(map[string]corev1.EnvVar)
 	for _, env := range collectorOpts.Env {
 		envMap[env.Name] = env
-	}
-
-	hasValue := func(name string) bool {
-		env, exists := envMap[name]
-		return exists && (env.Value != "" || env.ValueFrom != nil)
 	}
 
 	forbiddenEnvVars := []string{
@@ -1056,6 +1048,39 @@ func validateCollectorOptions(collectorOpts *rayv1.CollectorOptions) error {
 		if _, exists := envMap[name]; exists {
 			return fmt.Errorf("historyServerOptions.collectorOptions.env must not contain %s: it is managed by KubeRay and injected automatically into the collector container", name)
 		}
+	}
+
+	envNames := make([]string, 0, len(envMap))
+	for name := range envMap {
+		envNames = append(envNames, name)
+	}
+	sort.Strings(envNames)
+	for _, name := range envNames {
+		if IsCollectorCredentialEnvName(name) {
+			return fmt.Errorf("historyServerOptions.collectorOptions.env must not contain %s: storage credentials and backend configuration are sourced from the RayHistoryServer CR", name)
+		}
+	}
+
+	if !features.Enabled(features.RayClusterHistoryServer) {
+		return validateLegacyCollectorOptions(collectorOpts)
+	}
+
+	return nil
+}
+
+func validateLegacyCollectorOptions(collectorOpts *rayv1.CollectorOptions) error {
+	if collectorOpts.Image == nil || *collectorOpts.Image == "" {
+		return fmt.Errorf("historyServerOptions.collectorOptions.image must be set")
+	}
+
+	envMap := make(map[string]corev1.EnvVar)
+	for _, env := range collectorOpts.Env {
+		envMap[env.Name] = env
+	}
+
+	hasValue := func(name string) bool {
+		env, exists := envMap[name]
+		return exists && (env.Value != "" || env.ValueFrom != nil)
 	}
 
 	backendEnv, ok := envMap[STORAGE_BACKEND]

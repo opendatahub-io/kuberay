@@ -385,6 +385,25 @@ with urllib.request.urlopen(health_url, timeout=%d) as response:
 	// CollectorContainerName is the default name of the history server collector container.
 	CollectorContainerName = "ray-history-collector"
 
+	// CollectorOptInNamespaceLabelKey enables history-server collector injection for RayClusters in a namespace.
+	CollectorOptInNamespaceLabelKey = "ray.opendatahub.io/collector-optin"
+	// CollectorOptOutLabelKey opts a RayCluster out of managed history-server collector injection.
+	CollectorOptOutLabelKey = "ray.opendatahub.io/collector-optout"
+	// CollectorPodLabelKey marks pods that carry an injected history-server collector sidecar.
+	CollectorPodLabelKey = "ray.io/collector"
+	// CollectorPodLabelValue is the value of CollectorPodLabelKey on collector-enabled pods.
+	CollectorPodLabelValue = "true"
+	// CollectorManagedStorageLabelKey marks operator-copied storage config for the collector sidecar.
+	CollectorManagedStorageLabelKey = "ray.io/managed-collector-storage"
+	// CollectorManagedStorageLabelValue is the value of CollectorManagedStorageLabelKey.
+	CollectorManagedStorageLabelValue = "true"
+	// CollectorEgressNetworkPolicyName is the per-namespace NetworkPolicy for collector egress.
+	CollectorEgressNetworkPolicyName = "ray-collector-egress"
+	// CollectorNetworkPolicyLabelKey marks operator-managed collector egress policies.
+	CollectorNetworkPolicyLabelKey = "ray.io/collector-egress-networkpolicy"
+	// CollectorNetworkPolicyLabelValue is the value of CollectorNetworkPolicyLabelKey.
+	CollectorNetworkPolicyLabelValue = "true"
+
 	// KUBERAY_VERSION is the build version of KubeRay.
 	// The version is included in the RAY_USAGE_STATS_EXTRA_TAGS environment variable
 	// as well as the user-agent. This constant is updated before release.
