@@ -10,6 +10,19 @@ RayCluster or its owning RayJob also removes both; the live RayJob value takes p
 `MONITORING_NAMESPACE` no longer grants head metrics access; deployments
 using a separate monitoring setup must supply their own ingress NetworkPolicy.
 
+RHOAI-specific (RHAI-59112): RayJob-created clusters add
+`ray.opendatahub.io/originated-from-cr-name` and
+`ray.opendatahub.io/originated-from-crd` to head and worker pod templates. These two keys
+are controller-managed: new RayJobs supplying them in head/worker template metadata labels
+or group-level labels are rejected, including empty or matching values. Updates may retain
+unchanged legacy values or remove them, but cannot add or change these keys. Without webhooks,
+reserved keys block new cluster creation, not reconciliation of an existing cluster.
+Other labels are preserved. Existing RayJobs can finish and clean up normally; their clusters
+and pods are not relabelled. RayService clusters are unchanged.
+Existing `ray.io/*` origin labels on RayClusters and submitter Jobs are unchanged.
+The pod's job-name label appears as `label_ray_opendatahub_io_originated_from_cr_name`
+in `kube_pod_labels` for platform-metric joins.
+
 ## Requirements
 
 | software | version  |                                                                link |
