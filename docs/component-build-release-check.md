@@ -53,10 +53,21 @@ need **python3**, **pytest**, and **pyyaml** (`pip install pyyaml pytest`).
 Workflow: `.github/workflows/component-build-release-check.yml`
 
 - **Required check name (after branch protection):** `Build Validation Summary`
-- **Skips** (check succeeds immediately, not pending):
+- The workflow runs on **every** pull request so the summary check is always reported (safe as a required check).
+- **Skips** full validation (summary still succeeds):
   - Draft pull requests
   - PR title contains `[skip build-check]`
-  - PR does not touch watched paths (workflow not triggered)
+  - `skip-build-check` label
+  - PR diff does not touch watched paths (see below)
+
+**Watched paths** (full validation runs only when the PR changes at least one):
+
+- `.tekton/odh-kuberay-operator-controller-*.yaml`
+- `ray-operator/**`
+- `helm-chart/kuberay-operator/**`
+- `scripts/validate-build.sh`, `scripts/openshift_kustomize_test.py`
+- `.github/workflows/component-build-release-check.yml`
+- `docs/component-build-release-check.md`
 
 Manual run: **Actions → Component build release check → Run workflow** (optional `run_kind`, `skip_docker`).
 
