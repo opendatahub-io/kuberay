@@ -5,6 +5,7 @@ namespace: ray-system
 
 resources:
 - apiserver.yaml
+- network-policy.yaml
 
 images:
 - name: kuberay/apiserver

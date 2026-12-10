@@ -8,13 +8,11 @@ metadata:
     pipelinesascode.tekton.dev/cancel-in-progress: "false"
     pipelinesascode.tekton.dev/max-keep-runs: "3"
     pipelinesascode.tekton.dev/on-cel-expression: event == "push" && target_branch
-      == "stable"
+      == "dev"
   creationTimestamp: null
   labels:
-    # Build :odh-stable on the release component so stable pushes do not create
-    # CI-component snapshots that re-trigger kuberay-ci-its-manual (PR merge gate).
-    appstudio.openshift.io/application: opendatahub-release
-    appstudio.openshift.io/component: odh-kuberay-operator-controller
+    appstudio.openshift.io/application: opendatahub-builds
+    appstudio.openshift.io/component: odh-kuberay-operator-controller-ci
     pipelines.appstudio.openshift.io/type: build
   name: odh-kuberay-operator-controller-on-push
   namespace: open-data-hub-tenant
@@ -28,9 +26,6 @@ spec:
     value: quay.io/opendatahub/kuberay-operator:odh-stable
   - name: dockerfile
     value: Dockerfile.rhoai
-  - name: build-args
-    value:
-    - COMMIT_SHA1={{revision}}
   - name: path-context
     value: ray-operator
   pipelineRef:

@@ -1,3 +1,5 @@
+include scripts/lint-manifests.mk
+
 # Image tag for image containing e2e tests
 E2E_TEST_IMAGE_VERSION ?= latest
 E2E_TEST_IMAGE ?= quay.io/opendatahub/kuberay-tests:${E2E_TEST_IMAGE_VERSION}
