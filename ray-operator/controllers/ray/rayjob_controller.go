@@ -1008,6 +1008,11 @@ func (r *RayJobReconciler) getOrCreateRayClusterInstance(ctx context.Context, ra
 				return nil, err
 			}
 
+			// RHOAI-specific (CARRY: RHAI-59112): reject reserved input only before provisioning a new cluster.
+			if errs := utils.ValidateRayJobPodOriginLabels(rayJobInstance, nil); len(errs) > 0 {
+				return nil, errors.NewInvalid(rayv1.GroupVersion.WithKind("RayJob").GroupKind(), rayJobInstance.Name, errs)
+			}
+
 			logger.Info("RayCluster not found, creating RayCluster!", "RayCluster", rayClusterNamespacedName)
 			rayClusterInstance, err = r.constructRayClusterForRayJob(rayJobInstance, rayClusterNamespacedName.Name)
 			if err != nil {
@@ -1064,6 +1069,26 @@ func (r *RayJobReconciler) constructRayClusterForRayJob(rayJobInstance *rayv1.Ra
 			Namespace:   rayJobInstance.Namespace,
 		},
 		Spec: *rayJobInstance.Spec.RayClusterSpec.DeepCopy(),
+	}
+
+	// RHOAI-specific (CARRY: RHAI-59112): origin must survive group-level label merging.
+	podOriginLabels := map[string]string{
+		utils.RayJobPodOriginNameLabelKey: rayJobInstance.Name,
+		utils.RayJobPodOriginCRDLabelKey:  utils.RayOriginatedFromCRDLabelValue(utils.RayJobCRD),
+	}
+	setOrigin := func(template *corev1.PodTemplateSpec, groupLabels map[string]string) {
+		if template.Labels == nil {
+			template.Labels = make(map[string]string)
+		}
+		maps.Copy(template.Labels, podOriginLabels)
+		for key := range podOriginLabels {
+			delete(groupLabels, key)
+		}
+	}
+	setOrigin(&rayCluster.Spec.HeadGroupSpec.Template, rayCluster.Spec.HeadGroupSpec.Labels)
+	for i := range rayCluster.Spec.WorkerGroupSpecs {
+		group := &rayCluster.Spec.WorkerGroupSpecs[i]
+		setOrigin(&group.Template, group.Labels)
 	}
 
 	// Set the ownership in order to do the garbage collection by k8s.
