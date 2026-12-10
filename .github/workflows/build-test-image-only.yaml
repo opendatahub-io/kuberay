@@ -1,0 +1,19 @@
+name: Build Test Image (no push)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Build test image
+        run: make build-test-image PLATFORMS=linux/amd64,linux/ppc64le
