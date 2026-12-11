@@ -176,15 +176,18 @@ func TestPodMonitorManagerWithoutOptionalAPI(t *testing.T) {
 	}
 }
 
-func TestPodMonitorManagerEventsAndDisabledRollout(t *testing.T) {
+func TestPodMonitorManagerEventsAndAnnotationOptIn(t *testing.T) {
 	mgr, c, namespace := newPodMonitorTestManager(t, true, nil)
 	r := NewPodMonitorController(mgr)
 	require.NoError(t, r.SetupWithManager(mgr, 1, namespace))
 	stop := startPodMonitorTestManager(t, mgr)
 	cluster := podMonitorAPICluster(namespace)
 	job := &rayv1.RayJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "train-job", Namespace: namespace},
-		Spec:       rayv1.RayJobSpec{RayClusterSpec: cluster.Spec.DeepCopy()},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "train-job", Namespace: namespace,
+			Annotations: map[string]string{podMonitorAnnotation: podMonitorEnabledValue},
+		},
+		Spec: rayv1.RayJobSpec{RayClusterSpec: cluster.Spec.DeepCopy()},
 	}
 	require.NoError(t, c.Create(t.Context(), job))
 	require.NoError(t, controllerutil.SetControllerReference(job, cluster, c.Scheme()))
@@ -208,10 +211,13 @@ func TestPodMonitorManagerEventsAndDisabledRollout(t *testing.T) {
 	previousUID := monitor.UID
 	require.NoError(t, c.Delete(t.Context(), monitor))
 	require.Eventually(t, func() bool { return c.Get(t.Context(), key, monitor) == nil && monitor.UID != previousUID }, 10*time.Second, 20*time.Millisecond)
-	job.Annotations = map[string]string{podMonitorOptOutAnnotation: "disabled"}
+	delete(job.Annotations, podMonitorAnnotation)
 	require.NoError(t, c.Update(t.Context(), job))
 	waitForAbsent()
-	delete(job.Annotations, podMonitorOptOutAnnotation)
+	if job.Annotations == nil {
+		job.Annotations = map[string]string{}
+	}
+	job.Annotations[podMonitorAnnotation] = podMonitorEnabledValue
 	require.NoError(t, c.Update(t.Context(), job))
 	waitForMonitor()
 	for _, verb := range []string{"get", "create", "update", "delete", "list", "watch", "patch"} {
@@ -222,26 +228,6 @@ func TestPodMonitorManagerEventsAndDisabledRollout(t *testing.T) {
 		assert.Equal(t, verb != "patch", review.Status.Allowed, "PodMonitor verb %s", verb)
 	}
 	stop()
-	outside := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "outside-watch"}}
-	require.NoError(t, c.Create(t.Context(), outside))
-	outsideCluster := podMonitorAPICluster(outside.Name)
-	require.NoError(t, c.Create(t.Context(), outsideCluster))
-	outsideMonitor := desiredPodMonitor(outsideCluster)
-	require.NoError(t, controllerutil.SetControllerReference(outsideCluster, outsideMonitor, c.Scheme(), controllerutil.WithBlockOwnerDeletion(false)))
-	require.NoError(t, c.Create(t.Context(), outsideMonitor))
-	disabled := newScopedPodMonitorManager(t, mgr, namespace)
-	require.NoError(t, NewPodMonitorController(disabled).CleanupWithManager(disabled))
-	stopDisabled := startPodMonitorTestManager(t, disabled)
-	waitForAbsent()
-	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(outsideMonitor), &monitoringv1.PodMonitor{}))
-	unchanged := &rayv1.RayCluster{}
-	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), unchanged))
-	assert.Equal(t, cluster.Spec, unchanged.Spec)
-	stopDisabled()
-	enabled := newScopedPodMonitorManager(t, mgr, namespace)
-	require.NoError(t, NewPodMonitorController(enabled).SetupWithManager(enabled, 1, namespace))
-	startPodMonitorTestManager(t, enabled)
-	waitForMonitor()
 }
 
 // Let the preflight succeed, then reject the informer's first request.

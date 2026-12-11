@@ -491,7 +491,14 @@ func policyContainsPort(rules []networkingv1.NetworkPolicyIngressRule, want int3
 	return false
 }
 
-func TestNetworkPolicyUWMMetricsIngress(t *testing.T) {
+func enablePodMonitorForTest(cluster *rayv1.RayCluster) {
+	if cluster.Annotations == nil {
+		cluster.Annotations = make(map[string]string)
+	}
+	cluster.Annotations[podMonitorAnnotation] = podMonitorEnabledValue
+}
+
+func TestNetworkPolicyMetricsIngress(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		openShift bool
@@ -503,7 +510,7 @@ func TestNetworkPolicyUWMMetricsIngress(t *testing.T) {
 		{name: "default ports", openShift: true, enabled: true, mode: rayv1.NetworkPolicyDenyAllIngress, port: 8080, wantRule: true},
 		{name: "custom ports", openShift: true, enabled: true, mode: rayv1.NetworkPolicyDenyAllIngress, port: 9090, wantRule: true},
 		{name: "deny all", openShift: true, enabled: true, mode: rayv1.NetworkPolicyDenyAll, port: 8080, wantRule: true},
-		{name: "gate disabled", openShift: true, mode: rayv1.NetworkPolicyDenyAllIngress, port: 8080},
+		{name: "annotation absent", openShift: true, mode: rayv1.NetworkPolicyDenyAllIngress, port: 8080},
 		{name: "not OpenShift", enabled: true, mode: rayv1.NetworkPolicyDenyAllIngress, port: 8080},
 		{name: "egress only", openShift: true, enabled: true, mode: rayv1.NetworkPolicyDenyAllEgress, port: 8080},
 		{name: "invalid port", openShift: true, enabled: true, mode: rayv1.NetworkPolicyDenyAllIngress, port: 70000},
@@ -511,8 +518,10 @@ func TestNetworkPolicyUWMMetricsIngress(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupNetworkPolicyTest(t)
-			features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, tc.enabled)
 			cluster := testRayClusterBasic.DeepCopy()
+			if tc.enabled {
+				enablePodMonitorForTest(cluster)
+			}
 			cluster.UID = "metrics-ingress"
 			cluster.Spec.NetworkPolicy.Mode = &tc.mode
 			for _, name := range []string{"small", "large"} {
@@ -553,26 +562,26 @@ func TestNetworkPolicyUWMMetricsIngress(t *testing.T) {
 			require.Len(t, all.Items, wantPolicies)
 			for i, pod := range pods {
 				if !tc.wantRule {
-					assert.Empty(t, uwmMetricsPortsForPod(t, r.Client, pod))
+					assert.Empty(t, metricsPortsForPod(t, r.Client, pod))
 					continue
 				}
 				wantPort := tc.port + int32(i)
-				assert.Equal(t, []int32{wantPort}, uwmMetricsPortsForPod(t, r.Client, pod))
+				assert.Equal(t, []int32{wantPort}, metricsPortsForPod(t, r.Client, pod))
 				baseName := workerGroupNetworkPolicyName(cluster.Name, pod.Labels[utils.RayNodeGroupLabelKey])
 				if i == 0 {
 					baseName = headNetworkPolicyName(cluster.Name)
 				}
 				base := &networkingv1.NetworkPolicy{}
 				require.NoError(t, r.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: baseName}, base))
-				assert.Empty(t, uwmMetricsPorts(base), "base isolation must not grant group-wide metrics access")
+				assert.Empty(t, metricsPorts(base), "base isolation must not grant group-wide metrics access")
 				assert.Equal(t, r.buildBaseIngressRules(cluster), base.Spec.Ingress, "base policies must not include namespace-only, multi-peer, or all-port monitoring grants")
 				policy := &networkingv1.NetworkPolicy{}
-				require.NoError(t, r.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: uwmMetricsPolicyName(cluster, base, fmt.Sprint(wantPort))}, policy))
+				require.NoError(t, r.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: metricsPolicyName(cluster, base, fmt.Sprint(wantPort))}, policy))
 				require.Len(t, policy.Spec.Ingress, 1)
 				assert.Equal(t, networkingv1.NetworkPolicyIngressRule{
 					From: []networkingv1.NetworkPolicyPeer{{
-						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "openshift-user-workload-monitoring"}},
-						PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "prometheus", "app.kubernetes.io/instance": "user-workload"}},
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "redhat-ods-monitoring"}},
+						PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/component": "opentelemetry-collector", "app.kubernetes.io/instance": "redhat-ods-monitoring.data-science-collector"}},
 					}},
 					Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(wantPort))}},
 				}, policy.Spec.Ingress[0])
@@ -581,20 +590,40 @@ func TestNetworkPolicyUWMMetricsIngress(t *testing.T) {
 	}
 }
 
-func TestNetworkPolicyUWMOptOut(t *testing.T) {
+func TestNetworkPolicyRHOAIMetricsIngressUsesConfiguredCollector(t *testing.T) {
+	setupNetworkPolicyTest(t)
+	t.Setenv(utils.RHOAIMonitoringNamespaceEnv, "custom-monitoring")
+	t.Setenv(utils.RHOAIMonitoringCollectorComponentEnv, "custom-collector")
+	t.Setenv(utils.RHOAIMonitoringCollectorInstanceEnv, "custom-monitoring.metrics-agent")
+
+	r := &NetworkPolicyController{isOpenShift: true}
+	rules := r.buildMetricsIngressRules([]corev1.Container{{Ports: []corev1.ContainerPort{{
+		Name: utils.MetricsPortName, ContainerPort: 9090,
+	}}}})
+	require.Len(t, rules, 1)
+	require.Len(t, rules[0].From, 1)
+	assert.Equal(t, map[string]string{"kubernetes.io/metadata.name": "custom-monitoring"}, rules[0].From[0].NamespaceSelector.MatchLabels)
+	assert.Equal(t, map[string]string{
+		"app.kubernetes.io/component": "custom-collector",
+		"app.kubernetes.io/instance":  "custom-monitoring.metrics-agent",
+	}, rules[0].From[0].PodSelector.MatchLabels)
+}
+
+func TestNetworkPolicyAnnotationToggle(t *testing.T) {
 	for _, ownedByJob := range []bool{false, true} {
 		t.Run(fmt.Sprintf("rayjob=%t", ownedByJob), func(t *testing.T) {
 			setupNetworkPolicyTest(t)
-			features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, true)
 			cluster := testRayClusterBasic.DeepCopy()
-			cluster.UID = "opt-out-cluster"
+			enablePodMonitorForTest(cluster)
+			cluster.UID = "annotation-opt-in-cluster"
 			cluster.Spec.WorkerGroupSpecs = []rayv1.WorkerGroupSpec{{GroupName: "small", Template: *cluster.Spec.HeadGroupSpec.Template.DeepCopy()}}
 			objects := []client.Object{cluster}
 			var workload client.Object = cluster
 			if ownedByJob {
 				job := &rayv1.RayJob{ObjectMeta: metav1.ObjectMeta{Name: "train", Namespace: cluster.Namespace, UID: "job-uid"}}
 				require.NoError(t, controllerutil.SetControllerReference(job, cluster, testScheme))
-				cluster.Annotations = map[string]string{podMonitorOptOutAnnotation: "disabled"}
+				cluster.Annotations[podMonitorAnnotation] = "disabled"
+				job.Annotations = map[string]string{podMonitorAnnotation: podMonitorEnabledValue}
 				objects = append(objects, job)
 				workload = job
 			}
@@ -613,7 +642,7 @@ func TestNetworkPolicyUWMOptOut(t *testing.T) {
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cluster)}
 			_, err := r.Reconcile(t.Context(), request)
 			require.NoError(t, err)
-			assert.Equal(t, []int32{8080}, uwmMetricsPortsForPod(t, r.Client, pod))
+			assert.Equal(t, []int32{8080}, metricsPortsForPod(t, r.Client, pod))
 			key := client.ObjectKey{Namespace: cluster.Namespace, Name: workerGroupNetworkPolicyName(cluster.Name, "small")}
 			base := &networkingv1.NetworkPolicy{}
 			require.NoError(t, r.Get(t.Context(), key, base))
@@ -630,26 +659,38 @@ func TestNetworkPolicyUWMOptOut(t *testing.T) {
 						annotations = map[string]string{}
 					}
 					if disabled {
-						annotations[podMonitorOptOutAnnotation] = "disabled"
+						annotations[podMonitorAnnotation] = "disabled"
 					} else {
-						delete(annotations, podMonitorOptOutAnnotation)
+						annotations[podMonitorAnnotation] = podMonitorEnabledValue
 					}
 					workload.SetAnnotations(annotations)
 					require.NoError(t, r.Update(t.Context(), workload))
 					_, err := r.Reconcile(t.Context(), request)
 					require.NoError(t, err)
 					if disabled {
-						assert.Empty(t, uwmMetricsPortsForPod(t, r.Client, pod))
+						assert.Empty(t, metricsPortsForPod(t, r.Client, pod))
 					} else {
-						assert.Equal(t, []int32{8080}, uwmMetricsPortsForPod(t, r.Client, pod))
+						assert.Equal(t, []int32{8080}, metricsPortsForPod(t, r.Client, pod))
 					}
 					got := &networkingv1.NetworkPolicy{}
 					require.NoError(t, r.Get(t.Context(), key, got))
 					assert.Equal(t, base.UID, got.UID)
-					assert.Equal(t, base.Spec, got.Spec, "opt-out must preserve base isolation")
+					assert.Equal(t, base.Spec, got.Spec, "monitoring changes must preserve base isolation")
 				}
 			}
 			if ownedByJob {
+				require.NoError(t, r.Get(t.Context(), request.NamespacedName, cluster))
+				cluster.Spec.WorkerGroupSpecs = []rayv1.WorkerGroupSpec{{
+					GroupName: "small", Template: *cluster.Spec.HeadGroupSpec.Template.DeepCopy(),
+				}}
+				require.NoError(t, r.Update(t.Context(), cluster))
+				for _, name := range []string{
+					headNetworkPolicyName(cluster.Name),
+					workerGroupNetworkPolicyName(cluster.Name, "small"),
+				} {
+					stale := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace}}
+					require.NoError(t, client.IgnoreNotFound(r.Delete(t.Context(), stale)))
+				}
 				r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
 					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 						if _, ok := obj.(*rayv1.RayJob); ok {
@@ -660,16 +701,24 @@ func TestNetworkPolicyUWMOptOut(t *testing.T) {
 				})
 				_, err := r.Reconcile(t.Context(), request)
 				require.ErrorContains(t, err, "RayJob lookup unavailable")
-				assert.Equal(t, []int32{8080}, uwmMetricsPortsForPod(t, r.Client, pod), "a failed opt-out lookup must not remove existing metrics access")
+				for _, name := range []string{
+					headNetworkPolicyName(cluster.Name),
+					workerGroupNetworkPolicyName(cluster.Name, "small"),
+				} {
+					base := &networkingv1.NetworkPolicy{}
+					require.NoError(t, r.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: name}, base))
+					assert.True(t, metav1.IsControlledBy(base, cluster), "base isolation policy %s must still reconcile", name)
+				}
+				assert.Equal(t, []int32{8080}, metricsPortsForPod(t, r.Client, pod), "a failed RayJob lookup must preserve existing metrics access")
 			}
 		})
 	}
 }
 
-func TestNetworkPolicyUWMLivePodPorts(t *testing.T) {
+func TestNetworkPolicyLivePodPorts(t *testing.T) {
 	setupNetworkPolicyTest(t)
-	features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, true)
 	cluster := testRayClusterBasic.DeepCopy()
+	enablePodMonitorForTest(cluster)
 	cluster.UID = "cluster-uid"
 	cluster.Spec.UpgradeStrategy = &rayv1.RayClusterUpgradeStrategy{Type: new(rayv1.RayClusterUpgradeNone)}
 	cluster.Spec.HeadGroupSpec.Template.Spec.Containers[0].Ports = []corev1.ContainerPort{{Name: utils.MetricsPortName, ContainerPort: 9090}}
@@ -699,7 +748,7 @@ func TestNetworkPolicyUWMLivePodPorts(t *testing.T) {
 	_, err := r.Reconcile(t.Context(), request)
 	require.NoError(t, err)
 	for _, pod := range pods {
-		assert.Equal(t, []int32{8080}, uwmMetricsPortsForPod(t, r.Client, pod))
+		assert.Equal(t, []int32{8080}, metricsPortsForPod(t, r.Client, pod))
 		require.NoError(t, r.Delete(t.Context(), pod))
 	}
 	_, err = r.Reconcile(t.Context(), request)
@@ -708,14 +757,14 @@ func TestNetworkPolicyUWMLivePodPorts(t *testing.T) {
 	require.NoError(t, r.List(t.Context(), policies))
 	require.Len(t, policies.Items, 2, "only the head and worker isolation policies remain")
 	for _, policy := range policies.Items {
-		assert.Empty(t, uwmMetricsPorts(&policy))
+		assert.Empty(t, metricsPorts(&policy))
 	}
 }
 
-func TestNetworkPolicyUWMRetainedWorkerGroup(t *testing.T) {
+func TestNetworkPolicyRetainedWorkerGroup(t *testing.T) {
 	setupNetworkPolicyTest(t)
-	features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, true)
 	cluster := testRayClusterBasic.DeepCopy()
+	enablePodMonitorForTest(cluster)
 	cluster.UID = "retained-worker-group"
 	cluster.Spec.UpgradeStrategy = &rayv1.RayClusterUpgradeStrategy{Type: new(rayv1.RayClusterUpgradeNone)}
 	policy := testNetworkPolicyController.buildWorkerGroupNetworkPolicy(cluster, rayv1.NetworkPolicyDenyAll, "removed")
@@ -726,7 +775,7 @@ func TestNetworkPolicyUWMRetainedWorkerGroup(t *testing.T) {
 	original := policy.DeepCopy()
 	foreign := policy.DeepCopy()
 	foreign.Name, foreign.OwnerReferences = "foreign-policy", nil
-	foreign.Labels[uwmMetricsPortLabel] = "9999"
+	foreign.Labels[metricsPortLabel] = "9999"
 	pods := []*corev1.Pod{}
 	for i, port := range []int32{8080, 9090} {
 		pod := &corev1.Pod{
@@ -751,7 +800,7 @@ func TestNetworkPolicyUWMRetainedWorkerGroup(t *testing.T) {
 		require.NoError(t, r.List(t.Context(), policies, client.MatchingLabels{utils.RayNodeGroupLabelKey: "removed"}))
 		var ports []int32
 		for _, item := range policies.Items {
-			ports = append(ports, uwmMetricsPorts(&item)...)
+			ports = append(ports, metricsPorts(&item)...)
 		}
 		assert.ElementsMatch(t, want, ports)
 		assert.Equal(t, original.Annotations, got.Annotations)
@@ -763,9 +812,13 @@ func TestNetworkPolicyUWMRetainedWorkerGroup(t *testing.T) {
 	assert.Equal(t, first.ResourceVersion, checkPorts(8080, 9090).ResourceVersion, "unchanged retained policies must not be rewritten")
 	require.NoError(t, r.Delete(t.Context(), pods[0]))
 	checkPorts(9090)
-	features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, false)
+	require.NoError(t, r.Get(t.Context(), request.NamespacedName, cluster))
+	cluster.Annotations[podMonitorAnnotation] = "disabled"
+	require.NoError(t, r.Update(t.Context(), cluster))
 	checkPorts()
-	features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, true)
+	require.NoError(t, r.Get(t.Context(), request.NamespacedName, cluster))
+	cluster.Annotations[podMonitorAnnotation] = podMonitorEnabledValue
+	require.NoError(t, r.Update(t.Context(), cluster))
 	checkPorts(9090)
 	require.NoError(t, r.Delete(t.Context(), pods[1]))
 	_, err := r.Reconcile(t.Context(), request)
@@ -776,10 +829,10 @@ func TestNetworkPolicyUWMRetainedWorkerGroup(t *testing.T) {
 	assert.Equal(t, foreign.Spec, gotForeign.Spec)
 }
 
-func TestNetworkPolicyUWMPortsAreScopedToPods(t *testing.T) {
+func TestNetworkPolicyMetricsPortsAreScopedToPods(t *testing.T) {
 	setupNetworkPolicyTest(t)
-	features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, true)
 	cluster := testRayClusterBasic.DeepCopy()
+	enablePodMonitorForTest(cluster)
 	cluster.UID = "port-transition"
 	cluster.Spec.UpgradeStrategy = &rayv1.RayClusterUpgradeStrategy{Type: new(rayv1.RayClusterUpgradeNone)}
 	cluster.Spec.WorkerGroupSpecs = []rayv1.WorkerGroupSpec{{GroupName: "small", Template: *cluster.Spec.HeadGroupSpec.Template.DeepCopy()}}
@@ -814,7 +867,7 @@ func TestNetworkPolicyUWMPortsAreScopedToPods(t *testing.T) {
 		_, err := r.Reconcile(t.Context(), request)
 		require.NoError(t, err)
 		for _, pod := range pods {
-			assert.Equal(t, []int32{pod.Spec.Containers[0].Ports[0].ContainerPort}, uwmMetricsPortsForPod(t, r.Client, pod), "the other Pod's metrics port is an application listener here")
+			assert.Equal(t, []int32{pod.Spec.Containers[0].Ports[0].ContainerPort}, metricsPortsForPod(t, r.Client, pod), "the other Pod's metrics port is an application listener here")
 		}
 		before := &networkingv1.NetworkPolicyList{}
 		require.NoError(t, r.List(t.Context(), before))
@@ -828,12 +881,12 @@ func TestNetworkPolicyUWMPortsAreScopedToPods(t *testing.T) {
 	}
 }
 
-func TestNetworkPolicyUWMMetricsFailurePreservesIsolation(t *testing.T) {
+func TestNetworkPolicyMetricsFailurePreservesIsolation(t *testing.T) {
 	for _, failure := range []string{"patch", "create"} {
 		t.Run(failure, func(t *testing.T) {
 			setupNetworkPolicyTest(t)
-			features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, true)
 			cluster := testRayClusterBasic.DeepCopy()
+			enablePodMonitorForTest(cluster)
 			cluster.UID = "metrics-failure"
 			for _, group := range []string{"small", "large"} {
 				cluster.Spec.WorkerGroupSpecs = append(cluster.Spec.WorkerGroupSpecs, rayv1.WorkerGroupSpec{GroupName: group})
@@ -844,7 +897,7 @@ func TestNetworkPolicyUWMMetricsFailurePreservesIsolation(t *testing.T) {
 			}
 			require.NoError(t, controllerutil.SetControllerReference(cluster, pod, testScheme))
 			unvisited := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "unvisited-metrics", Namespace: cluster.Namespace, Labels: networkPolicyLabels(cluster, "old")}}
-			unvisited.Labels[uwmMetricsPortLabel] = "8080"
+			unvisited.Labels[metricsPortLabel] = "8080"
 			require.NoError(t, controllerutil.SetControllerReference(cluster, unvisited, testScheme))
 			c := clientFake.NewClientBuilder().WithScheme(testScheme).WithObjects(cluster, pod, unvisited).WithInterceptorFuncs(interceptor.Funcs{
 				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -854,7 +907,7 @@ func TestNetworkPolicyUWMMetricsFailurePreservesIsolation(t *testing.T) {
 					return c.Patch(ctx, obj, patch, opts...)
 				},
 				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-					if failure == "create" && obj.GetLabels()[uwmMetricsPortLabel] != "" {
+					if failure == "create" && obj.GetLabels()[metricsPortLabel] != "" {
 						return fmt.Errorf("metrics denied")
 					}
 					return c.Create(ctx, obj, opts...)
@@ -870,16 +923,16 @@ func TestNetworkPolicyUWMMetricsFailurePreservesIsolation(t *testing.T) {
 	}
 }
 
-func TestNetworkPolicyUWMCrossClusterNames(t *testing.T) {
+func TestNetworkPolicyMetricsPolicyNamesAreUnique(t *testing.T) {
 	for _, order := range [][]string{{"a", "a-metrics"}, {"a-metrics", "a"}} {
 		t.Run(strings.Join(order, "/"), func(t *testing.T) {
 			setupNetworkPolicyTest(t)
-			features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, true)
 			clusters := map[string]*rayv1.RayCluster{}
 			pods := map[string]*corev1.Pod{}
 			objects := []client.Object{}
 			for _, name := range []string{"a", "a-metrics"} {
 				cluster := testRayClusterBasic.DeepCopy()
+				enablePodMonitorForTest(cluster)
 				cluster.Name, cluster.UID = name, types.UID(name+"-uid")
 				group := "small"
 				if name == "a-metrics" {
@@ -900,20 +953,20 @@ func TestNetworkPolicyUWMCrossClusterNames(t *testing.T) {
 				require.NoError(t, err)
 			}
 			for name, pod := range pods {
-				assert.Equal(t, []int32{8080}, uwmMetricsPortsForPod(t, r.Client, pod))
+				assert.Equal(t, []int32{8080}, metricsPortsForPod(t, r.Client, pod))
 				base := &networkingv1.NetworkPolicy{}
 				require.NoError(t, r.Get(t.Context(), client.ObjectKey{Namespace: pod.Namespace, Name: workerGroupNetworkPolicyName(name, pod.Labels[utils.RayNodeGroupLabelKey])}, base))
 				assert.True(t, metav1.IsControlledBy(base, clusters[name]))
-				assert.Empty(t, uwmMetricsPorts(base))
+				assert.Empty(t, metricsPorts(base))
 			}
 		})
 	}
 }
 
-func TestNetworkPolicyUWMRemovesIneligiblePodLabel(t *testing.T) {
+func TestNetworkPolicyRemovesIneligiblePodLabel(t *testing.T) {
 	setupNetworkPolicyTest(t)
-	features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, true)
 	cluster := testRayClusterBasic.DeepCopy()
+	enablePodMonitorForTest(cluster)
 	cluster.UID = "owner-change"
 	cluster.Spec.WorkerGroupSpecs = []rayv1.WorkerGroupSpec{{GroupName: "small"}}
 	objects := []client.Object{cluster}
@@ -934,7 +987,7 @@ func TestNetworkPolicyUWMRemovesIneligiblePodLabel(t *testing.T) {
 	legacy := &networkingv1.NetworkPolicyList{}
 	require.NoError(t, r.List(t.Context(), legacy))
 	for _, policy := range legacy.Items {
-		if policy.Labels[uwmMetricsPortLabel] == "" {
+		if policy.Labels[metricsPortLabel] == "" {
 			continue
 		}
 		policy.Name, policy.ResourceVersion, policy.UID = cluster.Name+"-metrics-workers-small-8080", "", ""
@@ -946,18 +999,20 @@ func TestNetworkPolicyUWMRemovesIneligiblePodLabel(t *testing.T) {
 	_, err = r.Reconcile(t.Context(), request)
 	require.NoError(t, err)
 	require.NoError(t, r.Get(t.Context(), client.ObjectKeyFromObject(pods[0]), pods[0]))
-	assert.NotContains(t, pods[0].Labels, uwmMetricsPortLabel)
-	assert.Empty(t, uwmMetricsPortsForPod(t, r.Client, pods[0]))
-	assert.Equal(t, []int32{8080}, uwmMetricsPortsForPod(t, r.Client, pods[1]))
+	assert.NotContains(t, pods[0].Labels, metricsPortLabel)
+	assert.Empty(t, metricsPortsForPod(t, r.Client, pods[0]))
+	assert.Equal(t, []int32{8080}, metricsPortsForPod(t, r.Client, pods[1]))
 	assert.True(t, errors.IsNotFound(r.Get(t.Context(), client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name + "-metrics-workers-small-8080"}, &networkingv1.NetworkPolicy{})))
 }
 
-func TestNetworkPolicyUWMLiveHeadDashboardPorts(t *testing.T) {
+func TestNetworkPolicyLiveHeadDashboardPorts(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
 			setupNetworkPolicyTest(t)
-			features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, enabled)
 			cluster := testRayClusterBasic.DeepCopy()
+			if enabled {
+				enablePodMonitorForTest(cluster)
+			}
 			cluster.UID = "head-transition"
 			cluster.Annotations = map[string]string{utils.EnableSecureTrustedNetworkAnnotationKey: "true"}
 			cluster.Spec.UpgradeStrategy = &rayv1.RayClusterUpgradeStrategy{Type: new(rayv1.RayClusterUpgradeNone)}
@@ -1000,14 +1055,14 @@ func TestNetworkPolicyUWMLiveHeadDashboardPorts(t *testing.T) {
 	}
 }
 
-func uwmMetricsPortsForPod(t *testing.T, c client.Client, pod *corev1.Pod) []int32 {
+func metricsPortsForPod(t *testing.T, c client.Client, pod *corev1.Pod) []int32 {
 	t.Helper()
-	ports, err := readUWMMetricsPortsForPod(t.Context(), c, pod)
+	ports, err := readMetricsPortsForPod(t.Context(), c, pod)
 	require.NoError(t, err)
 	return ports
 }
 
-func readUWMMetricsPortsForPod(ctx context.Context, c client.Client, pod *corev1.Pod) ([]int32, error) {
+func readMetricsPortsForPod(ctx context.Context, c client.Client, pod *corev1.Pod) ([]int32, error) {
 	current := &corev1.Pod{}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(pod), current); err != nil {
 		return nil, err
@@ -1023,16 +1078,16 @@ func readUWMMetricsPortsForPod(ctx context.Context, c client.Client, pod *corev1
 			return nil, err
 		}
 		if selector.Matches(labels.Set(current.Labels)) {
-			ports = append(ports, uwmMetricsPorts(&policy)...)
+			ports = append(ports, metricsPorts(&policy)...)
 		}
 	}
 	return ports, nil
 }
 
-func uwmMetricsPorts(policy *networkingv1.NetworkPolicy) []int32 {
+func metricsPorts(policy *networkingv1.NetworkPolicy) []int32 {
 	var ports []int32
 	for _, rule := range policy.Spec.Ingress {
-		if len(rule.From) == 1 && rule.From[0].PodSelector != nil && rule.From[0].PodSelector.MatchLabels["app.kubernetes.io/instance"] == "user-workload" {
+		if len(rule.From) == 1 && rule.From[0].PodSelector != nil && rule.From[0].PodSelector.MatchLabels["app.kubernetes.io/instance"] == "redhat-ods-monitoring.data-science-collector" {
 			for _, port := range rule.Ports {
 				ports = append(ports, port.Port.IntVal)
 			}
