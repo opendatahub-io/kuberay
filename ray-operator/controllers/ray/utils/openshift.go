@@ -23,10 +23,37 @@ import (
 )
 
 const (
-	UWMNamespace          = "openshift-user-workload-monitoring"
-	UWMPrometheusName     = "prometheus"
-	UWMPrometheusInstance = "user-workload"
+	DefaultRHOAIMonitoringNamespace          = "redhat-ods-monitoring"
+	RHOAIMonitoringNamespaceEnv              = "RHOAI_MONITORING_NAMESPACE"
+	DefaultRHOAIMonitoringCollectorComponent = "opentelemetry-collector"
+	RHOAIMonitoringCollectorComponentEnv     = "RHOAI_MONITORING_COLLECTOR_COMPONENT"
+	DefaultRHOAIMonitoringCollectorInstance  = "redhat-ods-monitoring.data-science-collector"
+	RHOAIMonitoringCollectorInstanceEnv      = "RHOAI_MONITORING_COLLECTOR_INSTANCE"
 )
+
+// GetRHOAIMonitoringNamespace returns the namespace used by RHOAI monitoring.
+// Deployments may override the standard namespace through the operator environment.
+func GetRHOAIMonitoringNamespace() string {
+	if namespace := strings.TrimSpace(os.Getenv(RHOAIMonitoringNamespaceEnv)); namespace != "" {
+		return namespace
+	}
+	return DefaultRHOAIMonitoringNamespace
+}
+
+func GetRHOAIMonitoringCollectorLabels() map[string]string {
+	component := strings.TrimSpace(os.Getenv(RHOAIMonitoringCollectorComponentEnv))
+	if component == "" {
+		component = DefaultRHOAIMonitoringCollectorComponent
+	}
+	instance := strings.TrimSpace(os.Getenv(RHOAIMonitoringCollectorInstanceEnv))
+	if instance == "" {
+		instance = DefaultRHOAIMonitoringCollectorInstance
+	}
+	return map[string]string{
+		"app.kubernetes.io/component": component,
+		"app.kubernetes.io/instance":  instance,
+	}
+}
 
 // openShiftAPIGroups lists the API groups used to detect an OpenShift cluster.
 // We check for specific well-known groups rather than using a broad suffix match

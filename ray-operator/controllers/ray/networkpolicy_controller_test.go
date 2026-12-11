@@ -43,7 +43,6 @@ import (
 
 	rayv1 "github.com/ray-project/kuberay/ray-operator/apis/ray/v1"
 	"github.com/ray-project/kuberay/ray-operator/controllers/ray/utils"
-	"github.com/ray-project/kuberay/ray-operator/pkg/features"
 	"github.com/ray-project/kuberay/ray-operator/test/support"
 )
 
@@ -60,7 +59,6 @@ func (c *networkPolicyClusterReadCounter) Get(ctx context.Context, key client.Ob
 }
 
 func TestNetworkPolicyHeadReplacementWithMonitoringDisabled(t *testing.T) {
-	features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, false)
 	env := &envtest.Environment{
 		CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "crd", "bases")}, ErrorIfCRDPathMissing: true,
 	}
@@ -150,7 +148,6 @@ func TestNetworkPolicyHeadReplacementWithMonitoringDisabled(t *testing.T) {
 }
 
 func TestNetworkPolicyUWMUpgrade(t *testing.T) {
-	features.SetFeatureGateDuringTest(t, features.RayClusterPodMonitor, true)
 	env := &envtest.Environment{
 		CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "crd", "bases")}, ErrorIfCRDPathMissing: true,
 	}
@@ -165,6 +162,7 @@ func TestNetworkPolicyUWMUpgrade(t *testing.T) {
 	require.NoError(t, err)
 
 	cluster := rayClusterTemplateForNetworkPolicy("uwm-upgrade", "default")
+	enablePodMonitorForTest(cluster)
 	cluster.Spec.WorkerGroupSpecs[0].Template.Spec.Containers[0].Ports = []corev1.ContainerPort{{Name: utils.MetricsPortName, ContainerPort: 9090}}
 	legacyRule := networkingv1.NetworkPolicyIngressRule{
 		From: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
@@ -209,6 +207,33 @@ func TestNetworkPolicyUWMUpgrade(t *testing.T) {
 	}
 	require.NoError(t, c.Create(t.Context(), headPod))
 
+	oldMetricsPolicies := []*networkingv1.NetworkPolicy{}
+	for i, target := range []*corev1.Pod{headPod, pod, retainedPod} {
+		port := intstr.FromInt32(target.Spec.Containers[0].Ports[0].ContainerPort)
+		old := &networkingv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: uwmMetricsPolicyName(cluster, policies[i], port.String()), Namespace: cluster.Namespace,
+				Labels: networkPolicyLabels(cluster, policies[i].Labels[utils.RayNodeGroupLabelKey]),
+			},
+			Spec: networkingv1.NetworkPolicySpec{
+				PodSelector: *policies[i].Spec.PodSelector.DeepCopy(),
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				Ingress: []networkingv1.NetworkPolicyIngressRule{{
+					From: []networkingv1.NetworkPolicyPeer{{
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "openshift-user-workload-monitoring"}},
+						PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "prometheus", "app.kubernetes.io/instance": "user-workload"}},
+					}},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(port)}},
+				}},
+			},
+		}
+		old.Labels[uwmMetricsPortLabel] = port.String()
+		old.Spec.PodSelector.MatchLabels[uwmMetricsPortLabel] = old.Labels[uwmMetricsPortLabel]
+		require.NoError(t, controllerutil.SetControllerReference(cluster, old, scheme))
+		require.NoError(t, c.Create(t.Context(), old))
+		oldMetricsPolicies = append(oldMetricsPolicies, old)
+	}
+
 	mgr, err := ctrl.NewManager(config, ctrl.Options{
 		Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
 		Controller: controllerconfig.Controller{SkipNameValidation: new(true)},
@@ -235,6 +260,19 @@ func TestNetworkPolicyUWMUpgrade(t *testing.T) {
 			ports, err := readUWMMetricsPortsForPod(t.Context(), c, target)
 			return err == nil && slices.Equal(ports, []int32{target.Spec.Containers[0].Ports[0].ContainerPort})
 		}, 10*time.Second, 50*time.Millisecond, target.Name)
+	}
+	for _, old := range oldMetricsPolicies {
+		got := &networkingv1.NetworkPolicy{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(old), got))
+		require.Equal(t, old.UID, got.UID, "metrics policies must migrate in place")
+		require.Equal(t, []networkingv1.NetworkPolicyPeer{{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+				corev1.LabelMetadataName: utils.GetRHOAIMonitoringNamespace(),
+			}},
+			PodSelector: &metav1.LabelSelector{MatchLabels: utils.GetRHOAIMonitoringCollectorLabels()},
+		}}, got.Spec.Ingress[0].From)
+		require.Equal(t, old.Spec.PodSelector, got.Spec.PodSelector)
+		require.Equal(t, old.Spec.Ingress[0].Ports, got.Spec.Ingress[0].Ports)
 	}
 	for _, old := range policies {
 		got := &networkingv1.NetworkPolicy{}
@@ -297,45 +335,46 @@ func TestNetworkPolicyUWMUpgrade(t *testing.T) {
 			return err == nil && slices.Equal(ports, want)
 		}, 10*time.Second, 50*time.Millisecond)
 	}
-	for _, disabled := range []bool{true, false} {
+	for _, enabled := range []bool{false, true} {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
-		if disabled {
-			cluster.Annotations[podMonitorOptOutAnnotation] = "disabled"
+		if enabled {
+			cluster.Annotations[podMonitorAnnotation] = podMonitorEnabledValue
 		} else {
-			delete(cluster.Annotations, podMonitorOptOutAnnotation)
+			delete(cluster.Annotations, podMonitorAnnotation)
 		}
 		require.NoError(t, c.Update(t.Context(), cluster))
-		if disabled {
-			checkHeadPorts()
-		} else {
+		if enabled {
 			checkHeadPorts(8080)
+		} else {
+			checkHeadPorts()
 		}
 	}
 	job := &rayv1.RayJob{
-		ObjectMeta: metav1.ObjectMeta{Name: "annotation-watch", Namespace: cluster.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: "annotation-watch", Namespace: cluster.Namespace, Annotations: map[string]string{podMonitorAnnotation: podMonitorEnabledValue}},
 		Spec:       rayv1.RayJobSpec{RayClusterSpec: cluster.Spec.DeepCopy()},
 	}
 	require.NoError(t, c.Create(t.Context(), job))
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 	require.NoError(t, controllerutil.SetControllerReference(job, cluster, scheme))
-	cluster.Annotations[podMonitorOptOutAnnotation] = "disabled"
+	cluster.Annotations[podMonitorAnnotation] = "disabled"
 	require.NoError(t, c.Update(t.Context(), cluster))
 	checkHeadPorts(8080)
-	for _, disabled := range []bool{true, false} {
+	for _, enabled := range []bool{false, true} {
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(job), job))
 		job.Annotations = map[string]string{}
-		if disabled {
-			job.Annotations[podMonitorOptOutAnnotation] = "disabled"
+		if enabled {
+			job.Annotations[podMonitorAnnotation] = podMonitorEnabledValue
 		}
 		require.NoError(t, c.Update(t.Context(), job))
-		if disabled {
-			checkHeadPorts()
-		} else {
+		if enabled {
 			checkHeadPorts(8080)
+		} else {
+			checkHeadPorts()
 		}
 	}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cluster), cluster))
 	cluster.OwnerReferences = nil
+	cluster.Annotations[podMonitorAnnotation] = "disabled"
 	require.NoError(t, c.Update(t.Context(), cluster))
 	checkHeadPorts()
 }

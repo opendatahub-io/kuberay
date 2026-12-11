@@ -156,14 +156,18 @@ func (r *NetworkPolicyController) Reconcile(ctx context.Context, req ctrl.Reques
 	if instance.Spec.NetworkPolicy.Mode != nil {
 		mode = *instance.Spec.NetworkPolicy.Mode
 	}
+	metricsEnabled := false
+	var metricsErr error
+	if r.isOpenShift {
+		metricsEnabled, metricsErr = podMonitorEnabled(ctx, r.Client, instance)
+	}
 
 	// None upgrades can retain Pods on older metrics ports.
 	pods := &corev1.PodList{}
-	var metricsErr error
-	if r.isOpenShift && (features.Enabled(features.RayClusterPodMonitor) || utils.IsLegacySecurityEnabled(instance)) &&
+	if r.isOpenShift && (metricsEnabled || utils.IsLegacySecurityEnabled(instance)) &&
 		(mode == rayv1.NetworkPolicyDenyAll || mode == rayv1.NetworkPolicyDenyAllIngress) {
 		if err := r.List(ctx, pods, client.InNamespace(instance.Namespace), client.MatchingLabels{utils.RayClusterLabelKey: instance.Name}); err != nil {
-			metricsErr = err
+			metricsErr = errstd.Join(metricsErr, err)
 		}
 	}
 
@@ -186,7 +190,7 @@ func (r *NetworkPolicyController) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 		basePolicies = append(basePolicies, groupNetworkPolicy)
 	}
-	if r.isOpenShift && features.Enabled(features.RayClusterPodMonitor) {
+	if r.isOpenShift && metricsErr == nil {
 		for i := range pods.Items {
 			pod := &pods.Items[i]
 			if pod.Labels[uwmMetricsPortLabel] != "" && uwmMetricsPodPort(instance, pod) == -1 {
@@ -460,7 +464,7 @@ func (r *NetworkPolicyController) buildWorkerGroupNetworkPolicy(instance *rayv1.
 }
 
 func (r *NetworkPolicyController) buildUWMMetricsIngressRules(containers []corev1.Container) []networkingv1.NetworkPolicyIngressRule {
-	if !r.isOpenShift || !features.Enabled(features.RayClusterPodMonitor) || len(containers) == 0 {
+	if !r.isOpenShift || len(containers) == 0 {
 		return nil
 	}
 	metricsPort := utils.FindContainerPort(&containers[utils.RayContainerIndex], utils.MetricsPortName, -1)
@@ -469,15 +473,14 @@ func (r *NetworkPolicyController) buildUWMMetricsIngressRules(containers []corev
 	}
 	port := intstr.FromInt32(metricsPort)
 	tcp := corev1.ProtocolTCP
+	monitoringNamespace := utils.GetRHOAIMonitoringNamespace()
+	collectorLabels := utils.GetRHOAIMonitoringCollectorLabels()
 	return []networkingv1.NetworkPolicyIngressRule{{
 		From: []networkingv1.NetworkPolicyPeer{{
 			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-				corev1.LabelMetadataName: utils.UWMNamespace,
+				corev1.LabelMetadataName: monitoringNamespace,
 			}},
-			PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-				utils.KubernetesApplicationNameLabelKey: utils.UWMPrometheusName,
-				"app.kubernetes.io/instance":            utils.UWMPrometheusInstance,
-			}},
+			PodSelector: &metav1.LabelSelector{MatchLabels: collectorLabels},
 		}},
 		// Named NetworkPolicy ports do not enforce port isolation on the tested OVN CNI.
 		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &port}},
@@ -503,10 +506,10 @@ func uwmMetricsPolicyName(instance *rayv1.RayCluster, policy *networkingv1.Netwo
 }
 
 func (r *NetworkPolicyController) reconcileUWMMetricsPolicies(ctx context.Context, instance *rayv1.RayCluster, policy *networkingv1.NetworkPolicy, pods []corev1.Pod, desiredNames map[string]bool) error {
-	if !r.isOpenShift || !features.Enabled(features.RayClusterPodMonitor) || !slices.Contains(policy.Spec.PolicyTypes, networkingv1.PolicyTypeIngress) {
+	if !r.isOpenShift || !slices.Contains(policy.Spec.PolicyTypes, networkingv1.PolicyTypeIngress) {
 		return nil
 	}
-	if disabled, err := podMonitorDisabled(ctx, r.Client, instance); err != nil || disabled {
+	if enabled, err := podMonitorEnabled(ctx, r.Client, instance); err != nil || !enabled {
 		return err
 	}
 	selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
@@ -783,13 +786,13 @@ func (r *NetworkPolicyController) SetupWithManager(mgr ctrl.Manager, reconcileCo
 		For(&rayv1.RayCluster{}, builder.WithPredicates(predicate.Or(
 			predicate.GenerationChangedPredicate{},
 			predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
-				return r.isOpenShift && features.Enabled(features.RayClusterPodMonitor) && e.ObjectOld != nil && e.ObjectNew != nil &&
-					(e.ObjectOld.GetAnnotations()[podMonitorOptOutAnnotation] != e.ObjectNew.GetAnnotations()[podMonitorOptOutAnnotation] ||
+				return r.isOpenShift && e.ObjectOld != nil && e.ObjectNew != nil &&
+					(e.ObjectOld.GetAnnotations()[podMonitorAnnotation] != e.ObjectNew.GetAnnotations()[podMonitorAnnotation] ||
 						!reflect.DeepEqual(e.ObjectOld.GetOwnerReferences(), e.ObjectNew.GetOwnerReferences()))
 			}},
 		))).
 		Owns(&networkingv1.NetworkPolicy{})
-	if r.isOpenShift && features.Enabled(features.RayClusterPodMonitor) {
+	if r.isOpenShift {
 		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &rayv1.RayCluster{}, podMonitorRayJobIndex, podMonitorRayJobIndexValues); err != nil {
 			return err
 		}

@@ -418,14 +418,9 @@ func main() {
 	}
 
 	if isOpenShift {
-		// CARRY: RHAI-23206 - disabled rollouts clean up without running the monitoring controller.
 		podMonitorController := ray.NewPodMonitorController(mgr)
-		if features.Enabled(features.RayClusterPodMonitor) {
-			exitOnError(podMonitorController.SetupWithManager(mgr, config.ReconcileConcurrency, strings.Split(config.WatchNamespace, ",")...),
-				"unable to create controller", "controller", "PodMonitor")
-		} else {
-			exitOnError(podMonitorController.CleanupWithManager(mgr), "unable to set up PodMonitor cleanup")
-		}
+		exitOnError(podMonitorController.SetupWithManager(mgr, config.ReconcileConcurrency, strings.Split(config.WatchNamespace, ",")...),
+			"unable to create controller", "controller", "PodMonitor")
 	}
 
 	if isOpenShift && features.Enabled(features.RayClusterMTLS) && features.Enabled(features.RayClusterNetworkPolicy) {

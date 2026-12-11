@@ -14,6 +14,13 @@ spec:
         # Reuses the existing 'namespace' parameter from params.env
         - name: APPLICATION_NAMESPACE
           value: $(namespace)
+        # RHOAI monitoring namespace used by Ray metrics NetworkPolicies.
+        - name: RHOAI_MONITORING_NAMESPACE
+          value: $(monitoring-namespace)
+        - name: RHOAI_MONITORING_COLLECTOR_COMPONENT
+          value: $(monitoring-collector-component)
+        - name: RHOAI_MONITORING_COLLECTOR_INSTANCE
+          value: $(monitoring-collector-instance)
         # POD_NAMESPACE provides fallback namespace detection
         - name: POD_NAMESPACE
           valueFrom:
