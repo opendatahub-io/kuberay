@@ -19,6 +19,27 @@ vars:
     apiVersion: v1
   fieldref:
     fieldpath: data.namespace
+- name: monitoring-namespace
+  objref:
+    kind: ConfigMap
+    name: ray-config
+    apiVersion: v1
+  fieldref:
+    fieldpath: data.monitoring-namespace
+- name: monitoring-collector-component
+  objref:
+    kind: ConfigMap
+    name: ray-config
+    apiVersion: v1
+  fieldref:
+    fieldpath: data.monitoring-collector-component
+- name: monitoring-collector-instance
+  objref:
+    kind: ConfigMap
+    name: ray-config
+    apiVersion: v1
+  fieldref:
+    fieldpath: data.monitoring-collector-instance
 - name: image
   objref:
     kind: ConfigMap
