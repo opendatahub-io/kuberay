@@ -3,14 +3,6 @@ name: Component build release check
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '.tekton/odh-kuberay-operator-controller-*.yaml'
-      - 'ray-operator/**'
-      - 'helm-chart/kuberay-operator/**'
-      - 'scripts/validate-build.sh'
-      - 'scripts/openshift_kustomize_test.py'
-      - '.github/workflows/component-build-release-check.yml'
-      - 'docs/component-build-release-check.md'
   workflow_dispatch:
     inputs:
       run_kind:
@@ -42,8 +34,11 @@ jobs:
     timeout-minutes: 5
     outputs:
       run_check: ${{ steps.decide.outputs.run_check }}
+      skip_reason: ${{ steps.decide.outputs.skip_reason }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.2
+        with:
+          fetch-depth: 0
 
       - name: Decide whether to run
         id: decide
@@ -52,21 +47,66 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title || '' }}
           PR_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           run_check=true
+          skip_reason=""
+
+          is_relevant_path() {
+            local file="$1"
+            case "${file}" in
+              .tekton/odh-kuberay-operator-controller-*|\
+              ray-operator/*|\
+              helm-chart/kuberay-operator/*|\
+              scripts/validate-build.sh|\
+              scripts/openshift_kustomize_test.py|\
+              .github/workflows/component-build-release-check.yml|\
+              docs/component-build-release-check.md)
+                return 0
+                ;;
+            esac
+            return 1
+          }
+
           if [[ "${EVENT_NAME}" == "pull_request" ]]; then
             if [[ "${PR_DRAFT}" == "true" ]]; then
               run_check=false
-            fi
-            if [[ "${PR_TITLE}" == *"[skip build-check]"* ]]; then
+              skip_reason="draft pull request"
+            elif [[ "${PR_TITLE}" == *"[skip build-check]"* ]]; then
               run_check=false
-            fi
-            if [[ "${PR_LABELS}" == *"skip-build-check"* ]]; then
+              skip_reason="[skip build-check] in title"
+            elif [[ "${PR_LABELS}" == *"skip-build-check"* ]]; then
               run_check=false
+              skip_reason="skip-build-check label"
+            else
+              relevant=false
+              while IFS= read -r file; do
+                [[ -z "${file}" ]] && continue
+                if is_relevant_path "${file}"; then
+                  relevant=true
+                  break
+                fi
+              done < <(git diff --name-only "${PR_BASE_SHA}" "${PR_HEAD_SHA}")
+              if [[ "${relevant}" != "true" ]]; then
+                run_check=false
+                skip_reason="no watched paths in PR diff"
+              fi
             fi
           fi
+
+          if [[ "${run_check}" == "true" ]]; then
+            echo "Build validation will run."
+          else
+            echo "Build validation skipped (${skip_reason})."
+          fi
           echo "run_check=${run_check}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "skip_reason<<EOF"
+            echo "${skip_reason}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
 
   validate:
     name: Validate Konflux-equivalent build
@@ -116,7 +156,12 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ needs.changes.outputs.run_check }}" != "true" ]]; then
-            echo "Skipped: PR not relevant or opted out."
+            reason='${{ needs.changes.outputs.skip_reason }}'
+            if [[ -n "${reason}" ]]; then
+              echo "Skipped: ${reason}"
+            else
+              echo "Skipped: build validation not required for this event."
+            fi
             exit 0
           fi
           if [[ "${{ needs.validate.result }}" != "success" ]]; then
