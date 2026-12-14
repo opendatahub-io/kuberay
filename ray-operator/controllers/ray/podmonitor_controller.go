@@ -2,7 +2,6 @@ package ray
 
 import (
 	"context"
-	stderrors "errors"
 	"fmt"
 	"time"
 
@@ -30,24 +29,23 @@ import (
 )
 
 const (
-	podMonitorOptOutAnnotation = "odh.ray.io/cluster-podmonitor"
-	podMonitorScrapeLabel      = "monitoring.opendatahub.io/scrape"
-	podMonitorRetryInterval    = time.Minute
-	podMonitorRayJobIndex      = "podmonitor.rayjob-owner-uid"
+	podMonitorAnnotation    = "odh.ray.io/cluster-podmonitor"
+	podMonitorEnabledValue  = "enabled"
+	podMonitorScrapeLabel   = "monitoring.opendatahub.io/scrape"
+	podMonitorRetryInterval = time.Minute
+	podMonitorRayJobIndex   = "podmonitor.rayjob-owner-uid"
 )
 
 // PodMonitorController manages optional monitoring independently of RayCluster readiness.
-// CARRY: RHAI-23206 - downstream scrape-by-default integration with OpenShift UWM.
+// CARRY: RHAI-23206 - downstream per-workload opt-in for RHOAI monitoring.
 //
-// OpenShift enables monitoring by default. A standalone RayCluster or its owning
-// RayJob opts out with the annotation odh.ray.io/cluster-podmonitor: disabled;
-// the live RayJob annotation controls its owned clusters.
+// Monitoring is disabled by default. A RayCluster or its owning RayJob opts in
+// with odh.ray.io/cluster-podmonitor: enabled; the live RayJob controls its clusters.
 // Custom metrics-export-port values require a matching container port named metrics.
-// UWM network ingress is separate (RHAI-23207); DSC global control is tracked in RHAI-23213.
+// RHOAI collector ingress is managed separately by the NetworkPolicy controller.
 type PodMonitorController struct {
 	client.Client
-	Recorder    events.EventRecorder
-	cleanupOnly bool
+	Recorder events.EventRecorder
 }
 
 // NewPodMonitorController uses the manager cache for workload and PodMonitor reads.
@@ -88,10 +86,10 @@ func (r *PodMonitorController) Reconcile(ctx context.Context, req ctrl.Request) 
 
 func (r *PodMonitorController) reconcilePodMonitor(ctx context.Context, cluster *rayv1.RayCluster) error {
 	// Finalizers can delay cluster deletion; stop scraping without waiting for GC.
-	disabled := cluster.DeletionTimestamp != nil || r.cleanupOnly
-	if !disabled {
+	enabled := cluster.DeletionTimestamp == nil
+	if enabled {
 		var err error
-		disabled, err = podMonitorDisabled(ctx, r.Client, cluster)
+		enabled, err = podMonitorEnabled(ctx, r.Client, cluster)
 		if err != nil {
 			return err
 		}
@@ -101,7 +99,7 @@ func (r *PodMonitorController) reconcilePodMonitor(ctx context.Context, cluster 
 	key := client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name + "-podmonitor"}
 	err := r.Get(ctx, key, monitor)
 	if errors.IsNotFound(err) {
-		if disabled {
+		if !enabled {
 			return nil
 		}
 		desired := desiredPodMonitor(cluster)
@@ -126,25 +124,25 @@ func (r *PodMonitorController) reconcilePodMonitor(ctx context.Context, cluster 
 			return err
 		}
 	}
-	if disabled {
+	if !enabled {
 		// Preconditions prevent deleting a replacement object created after our read.
 		return client.IgnoreNotFound(r.Delete(ctx, monitor, client.Preconditions{UID: &monitor.UID, ResourceVersion: &monitor.ResourceVersion}))
 	}
 
 	desired := desiredPodMonitor(cluster)
-	if equality.Semantic.DeepEqual(monitor.Spec, desired.Spec) && monitor.Labels[podMonitorScrapeLabel] == "false" {
+	if equality.Semantic.DeepEqual(monitor.Spec, desired.Spec) && monitor.Labels[podMonitorScrapeLabel] == "true" {
 		return nil
 	}
 	monitor.Spec = desired.Spec
 	if monitor.Labels == nil {
 		monitor.Labels = make(map[string]string)
 	}
-	monitor.Labels[podMonitorScrapeLabel] = "false"
+	monitor.Labels[podMonitorScrapeLabel] = "true"
 	return r.Update(ctx, monitor)
 }
 
-func podMonitorDisabled(ctx context.Context, reader client.Reader, cluster *rayv1.RayCluster) (bool, error) {
-	disabled := cluster.Annotations[podMonitorOptOutAnnotation] == "disabled"
+func podMonitorEnabled(ctx context.Context, reader client.Reader, cluster *rayv1.RayCluster) (bool, error) {
+	enabled := cluster.Annotations[podMonitorAnnotation] == podMonitorEnabledValue
 	if owner := podMonitorRayJobOwner(cluster); owner != nil {
 		job := &rayv1.RayJob{}
 		err := reader.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: owner.Name}, job)
@@ -152,11 +150,11 @@ func podMonitorDisabled(ctx context.Context, reader client.Reader, cluster *rayv
 			return false, err
 		}
 		if err == nil && job.UID == owner.UID {
-			// Use the live parent; a copied cluster annotation may be stale.
-			disabled = job.Annotations[podMonitorOptOutAnnotation] == "disabled"
+			// The parent owns the setting; ignore a stale annotation copied at creation.
+			enabled = job.Annotations[podMonitorAnnotation] == podMonitorEnabledValue
 		}
 	}
-	return disabled, nil
+	return enabled, nil
 }
 
 func desiredPodMonitor(cluster *rayv1.RayCluster) *monitoringv1.PodMonitor {
@@ -178,7 +176,7 @@ func desiredPodMonitor(cluster *rayv1.RayCluster) *monitoringv1.PodMonitor {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      cluster.Name + "-podmonitor",
 			Namespace: cluster.Namespace,
-			Labels:    map[string]string{podMonitorScrapeLabel: "false"},
+			Labels:    map[string]string{podMonitorScrapeLabel: "true"},
 		},
 		Spec: monitoringv1.PodMonitorSpec{
 			Selector: metav1.LabelSelector{
@@ -278,7 +276,7 @@ func podMonitorRayJobPredicate() predicate.Funcs {
 				return false
 			}
 			return e.ObjectOld.GetUID() != e.ObjectNew.GetUID() ||
-				e.ObjectOld.GetAnnotations()[podMonitorOptOutAnnotation] != e.ObjectNew.GetAnnotations()[podMonitorOptOutAnnotation]
+				e.ObjectOld.GetAnnotations()[podMonitorAnnotation] != e.ObjectNew.GetAnnotations()[podMonitorAnnotation]
 		},
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
@@ -302,23 +300,6 @@ func rayJobClusters(ctx context.Context, reader client.Reader, job client.Object
 		requests = append(requests, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&cluster)})
 	}
 	return requests
-}
-
-// CleanupWithManager removes existing owned monitors once on a disabled rollout.
-// It uses direct reads without installing an optional-API informer; only failures retry.
-func (r *PodMonitorController) CleanupWithManager(mgr ctrl.Manager) error {
-	c, err := client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
-	if err != nil {
-		return err
-	}
-	cleanup := *r
-	cleanup.Client, cleanup.cleanupOnly = c, true
-	return mgr.Add(&podMonitorTask{run: (&podMonitorCleanup{PodMonitorController: &cleanup, clusters: r.Client}).cleanup})
-}
-
-type podMonitorCleanup struct {
-	*PodMonitorController
-	clusters client.Reader
 }
 
 type podMonitorTask struct {
@@ -345,28 +326,4 @@ func (r *podMonitorTask) Start(ctx context.Context) error {
 		case <-time.After(podMonitorRetryInterval):
 		}
 	}
-}
-
-func (r *podMonitorCleanup) cleanup(ctx context.Context) error {
-	clusters := &rayv1.RayClusterList{}
-	if err := r.clusters.List(ctx, clusters); err != nil {
-		return err
-	}
-	var failures []error
-	for _, cluster := range clusters.Items {
-		if utils.ManagedByExternalController(cluster.Spec.ManagedBy) != nil {
-			continue
-		}
-		if err := r.reconcilePodMonitor(ctx, &cluster); err != nil {
-			if errors.IsAlreadyExists(err) || errors.IsNotFound(err) {
-				continue
-			}
-			if meta.IsNoMatchError(err) {
-				return stderrors.Join(failures...)
-			}
-			r.Recorder.Eventf(&cluster, nil, corev1.EventTypeWarning, "PodMonitorReconcileFailed", string(utils.ReconcileAction), "%s", err)
-			failures = append(failures, err)
-		}
-	}
-	return stderrors.Join(failures...)
 }

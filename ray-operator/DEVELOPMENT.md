@@ -3,12 +3,18 @@
 
 This section walks through how to build and test the operator in a running Kubernetes cluster.
 
-On OpenShift, `RayClusterPodMonitor` enables automatic UWM monitoring and its scoped
-metrics NetworkPolicies. Disabling it removes the owned PodMonitors and metrics
-policies. The `odh.ray.io/cluster-podmonitor: disabled` annotation on a standalone
-RayCluster or its owning RayJob also removes both; the live RayJob value takes precedence.
-`MONITORING_NAMESPACE` no longer grants head metrics access; deployments
-using a separate monitoring setup must supply their own ingress NetworkPolicy.
+On OpenShift, Ray monitoring is disabled by default. Set
+`odh.ray.io/cluster-podmonitor: enabled` on a RayCluster or RayJob to create an owned
+PodMonitor and allow RHOAI collectors to scrape the named `metrics` port over HTTP at
+`/metrics`. For RayJobs, the live RayJob annotation controls its cluster. Metrics
+NetworkPolicies grant those collectors access only to each pod's declared metrics port;
+removing the opt-in annotation removes the PodMonitor and metrics policies. There is no
+admin-level toggle in this release.
+The OpenShift deployment configures the monitoring namespace and collector labels for
+metrics NetworkPolicy selectors in `config/openshift/params.env`. The defaults match
+RHOAI (`redhat-ods-monitoring`, `opentelemetry-collector`, and
+`redhat-ods-monitoring.data-science-collector`). Update these parameters when
+customizing the monitoring installation.
 
 ## Requirements
 
