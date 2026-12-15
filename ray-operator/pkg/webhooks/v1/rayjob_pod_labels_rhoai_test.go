@@ -57,7 +57,9 @@ func TestRayJobRHOAIOriginLabelAdmission(t *testing.T) {
 func TestRayJobRHOAILegacyLabelUpdates(t *testing.T) {
 	legacy := &rayv1.RayJob{
 		ObjectMeta: metav1.ObjectMeta{Name: "legacy-job", Finalizers: []string{utils.RayJobStopJobFinalizer}},
-		Spec:       rayv1.RayJobSpec{RayClusterSpec: &rayv1.RayClusterSpec{WorkerGroupSpecs: make([]rayv1.WorkerGroupSpec, 2)}},
+		Spec: rayv1.RayJobSpec{RayClusterSpec: &rayv1.RayClusterSpec{WorkerGroupSpecs: []rayv1.WorkerGroupSpec{
+			{GroupName: "worker-1"}, {GroupName: "worker-2"},
+		}}},
 	}
 	labelSets := func(job *rayv1.RayJob) []*map[string]string {
 		spec := job.Spec.RayClusterSpec
@@ -91,7 +93,7 @@ func TestRayJobRHOAILegacyLabelUpdates(t *testing.T) {
 	}
 	addedGroup := legacy.DeepCopy()
 	addedGroup.Spec.RayClusterSpec.WorkerGroupSpecs = append(addedGroup.Spec.RayClusterSpec.WorkerGroupSpecs,
-		rayv1.WorkerGroupSpec{Labels: map[string]string{utils.RayJobPodOriginNameLabelKey: ""}})
+		rayv1.WorkerGroupSpec{GroupName: "worker-3", Labels: map[string]string{utils.RayJobPodOriginNameLabelKey: ""}})
 	_, err = webhook.ValidateUpdate(context.Background(), legacy, addedGroup)
 	require.True(t, apierrors.IsInvalid(err), "new worker groups cannot introduce reserved keys: %v", err)
 }

@@ -8,9 +8,37 @@ import (
 
 // RHOAI-specific (CARRY: RHAI-59112): these pod identity labels are controller-managed.
 const (
-	RayJobPodOriginNameLabelKey = "ray.opendatahub.io/originated-from-cr-name"
-	RayJobPodOriginCRDLabelKey  = "ray.opendatahub.io/originated-from-crd"
+	RayJobPodOriginNameLabelKey        = "ray.opendatahub.io/originated-from-cr-name"
+	RayJobPodOriginCRDLabelKey         = "ray.opendatahub.io/originated-from-crd"
+	RayJobPodOriginLegacyAnnotationKey = "ray.opendatahub.io/legacy-pod-origin-labels"
 )
+
+// HasRayJobPodOriginLabels reports whether the RayJob spec contains either reserved pod label.
+func HasRayJobPodOriginLabels(job *rayv1.RayJob) bool {
+	if job.Spec.RayClusterSpec == nil {
+		return false
+	}
+	hasLabel := func(labels map[string]string) bool {
+		_, hasName := labels[RayJobPodOriginNameLabelKey]
+		_, hasCRD := labels[RayJobPodOriginCRDLabelKey]
+		return hasName || hasCRD
+	}
+	spec := job.Spec.RayClusterSpec
+	if hasLabel(spec.HeadGroupSpec.Labels) || hasLabel(spec.HeadGroupSpec.Template.Labels) {
+		return true
+	}
+	for _, group := range spec.WorkerGroupSpecs {
+		if hasLabel(group.Labels) || hasLabel(group.Template.Labels) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasLegacyRayJobPodOriginLabels reports whether the controller recorded the reserved labels on an existing RayJob.
+func HasLegacyRayJobPodOriginLabels(job *rayv1.RayJob) bool {
+	return job.Annotations[RayJobPodOriginLegacyAnnotationKey] == "true"
+}
 
 // ValidateRayJobPodOriginLabels rejects new or changed RHOAI origin keys in pod and group labels.
 func ValidateRayJobPodOriginLabels(job, oldJob *rayv1.RayJob) field.ErrorList {
@@ -38,12 +66,13 @@ func ValidateRayJobPodOriginLabels(job, oldJob *rayv1.RayJob) field.ErrorList {
 	head := root.Child("headGroupSpec")
 	check(spec.HeadGroupSpec.Labels, oldSpec.HeadGroupSpec.Labels, head.Child("labels"))
 	check(spec.HeadGroupSpec.Template.Labels, oldSpec.HeadGroupSpec.Template.Labels, head.Child("template", "metadata", "labels"))
+	oldGroupsByName := make(map[string]rayv1.WorkerGroupSpec, len(oldSpec.WorkerGroupSpecs))
+	for _, oldGroup := range oldSpec.WorkerGroupSpecs {
+		oldGroupsByName[oldGroup.GroupName] = oldGroup
+	}
 	for i, group := range spec.WorkerGroupSpecs {
 		worker := root.Child("workerGroupSpecs").Index(i)
-		oldGroup := rayv1.WorkerGroupSpec{}
-		if i < len(oldSpec.WorkerGroupSpecs) {
-			oldGroup = oldSpec.WorkerGroupSpecs[i]
-		}
+		oldGroup := oldGroupsByName[group.GroupName]
 		check(group.Labels, oldGroup.Labels, worker.Child("labels"))
 		check(group.Template.Labels, oldGroup.Template.Labels, worker.Child("template", "metadata", "labels"))
 	}

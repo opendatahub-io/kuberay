@@ -149,6 +149,35 @@ func TestValidateRayJobPodOriginLabels(t *testing.T) {
 	assert.Empty(t, utils.ValidateRayJobPodOriginLabels(job, nil))
 }
 
+func TestValidateRayJobPodOriginLabelsMatchesLegacyWorkerGroupsByName(t *testing.T) {
+	legacy := &rayv1.RayJob{Spec: rayv1.RayJobSpec{RayClusterSpec: &rayv1.RayClusterSpec{
+		WorkerGroupSpecs: []rayv1.WorkerGroupSpec{
+			{GroupName: "group-a", Labels: map[string]string{utils.RayJobPodOriginNameLabelKey: "legacy"}},
+			{GroupName: "group-b"},
+		},
+	}}}
+	for _, tc := range []struct {
+		name    string
+		groups  []rayv1.WorkerGroupSpec
+		wantErr bool
+	}{
+		{name: "reordered", groups: []rayv1.WorkerGroupSpec{{GroupName: "group-b"}, {GroupName: "group-a", Labels: map[string]string{utils.RayJobPodOriginNameLabelKey: "legacy"}}}},
+		{name: "preceding group removed", groups: []rayv1.WorkerGroupSpec{{GroupName: "group-a", Labels: map[string]string{utils.RayJobPodOriginNameLabelKey: "legacy"}}}},
+		{name: "replacement group cannot inherit legacy label", groups: []rayv1.WorkerGroupSpec{{GroupName: "group-c", Labels: map[string]string{utils.RayJobPodOriginNameLabelKey: "legacy"}}}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			updated := legacy.DeepCopy()
+			updated.Spec.RayClusterSpec.WorkerGroupSpecs = tc.groups
+			errs := utils.ValidateRayJobPodOriginLabels(updated, legacy)
+			if tc.wantErr {
+				assert.NotEmpty(t, errs)
+			} else {
+				assert.Empty(t, errs)
+			}
+		})
+	}
+}
+
 // TestRayJobRHOAILegacyLifecycle preserves completion and TTL cleanup across an operator upgrade.
 func TestRayJobRHOAILegacyLifecycle(t *testing.T) {
 	t.Setenv(utils.DELETE_RAYJOB_CR_AFTER_JOB_FINISHES, "false")
@@ -213,6 +242,55 @@ func TestRayJobRHOAILegacyLifecycle(t *testing.T) {
 	_, err = r.Reconcile(ctx, request)
 	require.NoError(t, err)
 	assert.True(t, apierrors.IsNotFound(client.Get(ctx, clusterKey, &rayv1.RayCluster{})), "TTL cleanup must still delete the cluster")
+}
+
+func TestRayJobRHOAILegacyLabelsAllowRetryAndResume(t *testing.T) {
+	ctx := context.Background()
+	s := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(s))
+	require.NoError(t, rayv1.AddToScheme(s))
+	job := &rayv1.RayJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "legacy-job", Namespace: "default"},
+		Spec: rayv1.RayJobSpec{RayClusterSpec: &rayv1.RayClusterSpec{HeadGroupSpec: rayv1.HeadGroupSpec{
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{utils.RayJobPodOriginNameLabelKey: "legacy-value"}}},
+		}}},
+		Status: rayv1.RayJobStatus{RayClusterName: "legacy-cluster"},
+	}
+	cluster := &rayv1.RayCluster{ObjectMeta: metav1.ObjectMeta{Name: "legacy-cluster", Namespace: job.Namespace}}
+	client := clientFake.NewClientBuilder().WithScheme(s).WithObjects(job, cluster).Build()
+	r := &RayJobReconciler{Client: client, Scheme: s, Recorder: events.NewFakeRecorder(10)}
+
+	_, err := r.getOrCreateRayClusterInstance(ctx, job)
+	require.NoError(t, err)
+	assert.True(t, utils.HasLegacyRayJobPodOriginLabels(job))
+	require.NoError(t, client.Delete(ctx, cluster))
+
+	_, err = r.getOrCreateRayClusterInstance(ctx, job)
+	require.NoError(t, err, "legacy labels must not block retry or resume after cluster cleanup")
+	recreated := &rayv1.RayCluster{}
+	require.NoError(t, client.Get(ctx, types.NamespacedName{Namespace: job.Namespace, Name: job.Status.RayClusterName}, recreated))
+	assert.Equal(t, job.Name, recreated.Spec.HeadGroupSpec.Template.Labels[utils.RayJobPodOriginNameLabelKey])
+	assert.NotContains(t, recreated.Annotations, utils.RayJobPodOriginLegacyAnnotationKey)
+}
+
+func TestFailRayJobValidationRecordsStatus(t *testing.T) {
+	ctx := context.Background()
+	s := runtime.NewScheme()
+	require.NoError(t, rayv1.AddToScheme(s))
+	job := &rayv1.RayJob{ObjectMeta: metav1.ObjectMeta{Name: "invalid-job", Namespace: "default"}, Status: rayv1.RayJobStatus{
+		JobDeploymentStatus: rayv1.JobDeploymentStatusInitializing,
+	}}
+	client := clientFake.NewClientBuilder().WithScheme(s).WithObjects(job).WithStatusSubresource(job).Build()
+	r := &RayJobReconciler{Client: client, Scheme: s, Recorder: events.NewFakeRecorder(10)}
+	original := job.DeepCopy()
+	errList := field.ErrorList{field.Forbidden(field.NewPath("spec", "rayClusterSpec"), "invalid")}
+	_, err := r.failRayJobValidation(ctx, original, job, apierrors.NewInvalid(rayv1.GroupVersion.WithKind("RayJob").GroupKind(), job.Name, errList))
+	require.NoError(t, err)
+	updated := &rayv1.RayJob{}
+	require.NoError(t, client.Get(ctx, types.NamespacedName{Namespace: job.Namespace, Name: job.Name}, updated))
+	assert.Equal(t, rayv1.JobDeploymentStatusValidationFailed, updated.Status.JobDeploymentStatus)
+	assert.Equal(t, rayv1.ValidationFailed, updated.Status.Reason)
+	assert.Contains(t, updated.Status.Message, "invalid")
 }
 
 // TestRayJobRHOAIOriginLabelsBeforeProvisioning rejects reserved keys before creating a new cluster.

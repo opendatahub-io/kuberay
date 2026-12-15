@@ -201,6 +201,9 @@ func (r *RayJobReconciler) Reconcile(ctx context.Context, request ctrl.Request) 
 
 		var rayClusterInstance *rayv1.RayCluster
 		if rayClusterInstance, err = r.getOrCreateRayClusterInstance(ctx, rayJobInstance); err != nil {
+			if errors.IsInvalid(err) {
+				return r.failRayJobValidation(ctx, originalRayJobInstance, rayJobInstance, err)
+			}
 			return ctrl.Result{RequeueAfter: RayJobDefaultRequeueDuration}, err
 		}
 
@@ -267,6 +270,9 @@ func (r *RayJobReconciler) Reconcile(ctx context.Context, request ctrl.Request) 
 		// TODO (kevin85421): Maybe we only need to `get` the RayCluster because the RayCluster should have been created
 		// before transitioning the status from `Initializing` to `Running`.
 		if rayClusterInstance, err = r.getOrCreateRayClusterInstance(ctx, rayJobInstance); err != nil {
+			if errors.IsInvalid(err) {
+				return r.failRayJobValidation(ctx, originalRayJobInstance, rayJobInstance, err)
+			}
 			return ctrl.Result{RequeueAfter: RayJobDefaultRequeueDuration}, err
 		}
 
@@ -364,6 +370,9 @@ func (r *RayJobReconciler) Reconcile(ctx context.Context, request ctrl.Request) 
 			rayJobInstance.Status.RayJobStatusInfo.EndTime = &metav1.Time{Time: time.UnixMilli(utils.SafeUint64ToInt64(jobInfo.EndTime))}
 		}
 	case rayv1.JobDeploymentStatusSuspending, rayv1.JobDeploymentStatusRetrying:
+		if err := r.preserveLegacyRayJobPodOriginLabels(ctx, rayJobInstance); err != nil {
+			return ctrl.Result{RequeueAfter: RayJobDefaultRequeueDuration}, err
+		}
 		// The `suspend` operation should be atomic. In other words, if users set the `suspend` flag to true and then immediately
 		// set it back to false, either all of the RayJob's associated resources should be cleaned up, or no resources should be
 		// cleaned up at all. To keep the atomicity, if a RayJob is in the `Suspending` status, we should delete all of its
@@ -459,6 +468,9 @@ func (r *RayJobReconciler) Reconcile(ctx context.Context, request ctrl.Request) 
 		}
 	case rayv1.JobDeploymentStatusSuspended:
 		if !rayJobInstance.Spec.Suspend {
+			if err := r.preserveLegacyRayJobPodOriginLabels(ctx, rayJobInstance); err != nil {
+				return ctrl.Result{RequeueAfter: RayJobDefaultRequeueDuration}, err
+			}
 			logger.Info("The status is 'Suspended', but the suspend flag is false. Transition the status to 'New'.")
 			rayJobInstance.Status.JobStatus = rayv1.JobStatusNew
 			rayJobInstance.Status.JobDeploymentStatus = rayv1.JobDeploymentStatusNew
@@ -993,12 +1005,36 @@ func (r *RayJobReconciler) updateRayJobStatus(ctx context.Context, oldRayJob *ra
 	return nil
 }
 
+func (r *RayJobReconciler) failRayJobValidation(ctx context.Context, originalRayJob, rayJob *rayv1.RayJob, err error) (ctrl.Result, error) {
+	r.Recorder.Eventf(rayJob, nil, corev1.EventTypeWarning, string(utils.InvalidRayJobSpec), string(utils.ValidateAction),
+		"%s/%s: %v", rayJob.Namespace, rayJob.Name, err)
+	rayJob.Status.JobDeploymentStatus = rayv1.JobDeploymentStatusValidationFailed
+	rayJob.Status.Reason = rayv1.ValidationFailed
+	rayJob.Status.Message = err.Error()
+	if updateErr := r.updateRayJobStatus(ctx, originalRayJob, rayJob); updateErr != nil {
+		return ctrl.Result{RequeueAfter: RayJobDefaultRequeueDuration}, updateErr
+	}
+	return ctrl.Result{}, nil
+}
+
+func (r *RayJobReconciler) preserveLegacyRayJobPodOriginLabels(ctx context.Context, rayJob *rayv1.RayJob) error {
+	if !utils.HasRayJobPodOriginLabels(rayJob) || utils.HasLegacyRayJobPodOriginLabels(rayJob) {
+		return nil
+	}
+	if rayJob.Annotations == nil {
+		rayJob.Annotations = make(map[string]string)
+	}
+	rayJob.Annotations[utils.RayJobPodOriginLegacyAnnotationKey] = "true"
+	return r.Update(ctx, rayJob)
+}
+
 func (r *RayJobReconciler) getOrCreateRayClusterInstance(ctx context.Context, rayJobInstance *rayv1.RayJob) (*rayv1.RayCluster, error) {
 	logger := ctrl.LoggerFrom(ctx)
 	rayClusterNamespacedName := common.RayJobRayClusterNamespacedName(rayJobInstance)
 	logger.Info("try to find existing RayCluster instance", "name", rayClusterNamespacedName.Name)
 
 	rayClusterInstance := &rayv1.RayCluster{}
+	createdRayCluster := false
 	if err := r.Get(ctx, rayClusterNamespacedName, rayClusterInstance); err != nil {
 		if errors.IsNotFound(err) {
 			logger.Info("RayCluster not found", "RayCluster", rayClusterNamespacedName)
@@ -1009,8 +1045,10 @@ func (r *RayJobReconciler) getOrCreateRayClusterInstance(ctx context.Context, ra
 			}
 
 			// RHOAI-specific (CARRY: RHAI-59112): reject reserved input only before provisioning a new cluster.
-			if errs := utils.ValidateRayJobPodOriginLabels(rayJobInstance, nil); len(errs) > 0 {
-				return nil, errors.NewInvalid(rayv1.GroupVersion.WithKind("RayJob").GroupKind(), rayJobInstance.Name, errs)
+			if !utils.HasLegacyRayJobPodOriginLabels(rayJobInstance) {
+				if errs := utils.ValidateRayJobPodOriginLabels(rayJobInstance, nil); len(errs) > 0 {
+					return nil, errors.NewInvalid(rayv1.GroupVersion.WithKind("RayJob").GroupKind(), rayJobInstance.Name, errs)
+				}
 			}
 
 			logger.Info("RayCluster not found, creating RayCluster!", "RayCluster", rayClusterNamespacedName)
@@ -1032,8 +1070,14 @@ func (r *RayJobReconciler) getOrCreateRayClusterInstance(ctx context.Context, ra
 				r.Recorder.Eventf(rayJobInstance, nil, corev1.EventTypeWarning, string(utils.FailedToCreateRayCluster), string(utils.CreateAction), "Failed to create RayCluster %s/%s: %v", rayClusterInstance.Namespace, rayClusterInstance.Name, err)
 				return nil, err
 			}
+			createdRayCluster = true
 			r.Recorder.Eventf(rayJobInstance, nil, corev1.EventTypeNormal, string(utils.CreatedRayCluster), string(utils.CreateAction), "Created RayCluster %s/%s", rayClusterInstance.Namespace, rayClusterInstance.Name)
 		} else {
+			return nil, err
+		}
+	}
+	if !createdRayCluster {
+		if err := r.preserveLegacyRayJobPodOriginLabels(ctx, rayJobInstance); err != nil {
 			return nil, err
 		}
 	}
@@ -1057,6 +1101,7 @@ func (r *RayJobReconciler) constructRayClusterForRayJob(rayJobInstance *rayv1.Ra
 
 	annotations := make(map[string]string, len(rayJobInstance.Annotations))
 	maps.Copy(annotations, rayJobInstance.Annotations)
+	delete(annotations, utils.RayJobPodOriginLegacyAnnotationKey)
 	if rayJobInstance.Spec.SubmissionMode == rayv1.SidecarMode {
 		annotations[utils.DisableProvisionedHeadRestartAnnotationKey] = "true"
 	}

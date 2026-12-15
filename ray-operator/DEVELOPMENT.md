@@ -27,7 +27,9 @@ Other labels are preserved. Existing RayJobs can finish and clean up normally; t
 and pods are not relabelled. RayService clusters are unchanged.
 Existing `ray.io/*` origin labels on RayClusters and submitter Jobs are unchanged.
 The pod's job-name label appears as `label_ray_opendatahub_io_originated_from_cr_name`
-in `kube_pod_labels` for platform-metric joins.
+in `kube_pod_labels` for platform-metric joins. This requires kube-state-metrics to
+allowlist that pod label; the `install/prometheus` setup in this repository does not
+configure the allowlist.
 
 ## Requirements
 
