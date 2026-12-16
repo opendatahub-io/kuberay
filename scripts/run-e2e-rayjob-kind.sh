@@ -40,6 +40,7 @@ PR_RAYJOB_TESTS=(
   TestRayJobSuspend
   TestRayJobLightWeightMode
   TestRayJobWithClusterSelector
+  TestRayJobRHOAIPodOriginLabels
 )
 
 SELECTED_TEST=""
