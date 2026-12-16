@@ -118,3 +118,29 @@ def test_kuberay_operator_metrics_networkpolicy_present():
     }
     assert 8082 in health_ports
     assert 9443 in health_ports
+
+
+def test_kuberay_operator_history_related_images_from_params():
+    """OpenShift overlay must wire History Server and collector RELATED_IMAGE_* env vars."""
+    deployment = next(
+        obj
+        for obj in render_openshift_overlay()
+        if obj.get("kind") == "Deployment"
+        and obj.get("metadata", {}).get("name") == "kuberay-operator"
+    )
+    env = {
+        item["name"]: item["value"]
+        for item in deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+        if "value" in item
+    }
+    params_path = REPO_ROOT / "ray-operator/config/openshift/params.env"
+    params = dict(
+        line.split("=", 1)
+        for line in params_path.read_text(encoding="utf-8").splitlines()
+        if "=" in line and not line.strip().startswith("#")
+    )
+
+    assert env["RELATED_IMAGE_RAY_HISTORY_SERVER"] == params["ray-history-server-image"]
+    assert env["RELATED_IMAGE_RAY_HISTORY_COLLECTOR"] == params["ray-history-collector-image"]
+    assert "odh-history-server" in env["RELATED_IMAGE_RAY_HISTORY_SERVER"]
+    assert "odh-collector" in env["RELATED_IMAGE_RAY_HISTORY_COLLECTOR"]

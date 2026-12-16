@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kuberay-operator
+  namespace: system
+spec:
+  template:
+    spec:
+      containers:
+      - name: kuberay-operator
+        env:
+        # History Server and collector operand images (RayHistoryServer controller and
+        # managed collector sidecar injection). Values come from params.env
+        # (ray-history-server-image, ray-history-collector-image), overridden at deploy
+        # time by the ray-module-operator via imageParamMap and platform RELATED_IMAGE_*.
+        - name: RELATED_IMAGE_RAY_HISTORY_SERVER
+          value: $(ray-history-server-image)
+        - name: RELATED_IMAGE_RAY_HISTORY_COLLECTOR
+          value: $(ray-history-collector-image)
