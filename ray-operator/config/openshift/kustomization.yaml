@@ -54,6 +54,20 @@ vars:
     apiVersion: v1
   fieldref:
     fieldpath: data.odh-kube-rbac-proxy-image
+- name: ray-history-server-image
+  objref:
+    kind: ConfigMap
+    name: ray-config
+    apiVersion: v1
+  fieldref:
+    fieldpath: data.ray-history-server-image
+- name: ray-history-collector-image
+  objref:
+    kind: ConfigMap
+    name: ray-config
+    apiVersion: v1
+  fieldref:
+    fieldpath: data.ray-history-collector-image
 
 resources:
 - ray_operator_scc.yaml
@@ -78,6 +92,12 @@ patches:
     kind: Deployment
     name: kuberay-operator
 - path: gateway-env-patch.yaml
+  target:
+    group: apps
+    version: v1
+    kind: Deployment
+    name: kuberay-operator
+- path: history-env-patch.yaml
   target:
     group: apps
     version: v1
