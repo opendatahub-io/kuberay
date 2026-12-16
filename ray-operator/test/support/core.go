@@ -199,7 +199,7 @@ func CreateCurlPod(g *gomega.WithT, t Test, podName, containerName, namespace st
 			Containers: []corev1.Container{
 				{
 					Name:            containerName,
-					Image:           "rancher/curl",
+					Image:           "curlimages/curl:latest",
 					Command:         []string{"/bin/sh", "-c", "tail -f /dev/null"},
 					SecurityContext: containerSecurityContext,
 				},
