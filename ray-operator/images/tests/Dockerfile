@@ -7,9 +7,14 @@ ENV KUBERAY_TEST_ROOT=/kuberay/tests
 # Set the working directory inside the container
 WORKDIR /kuberay/tests
 
-# Download the latest OpenShift CLI binary
-RUN wget -q https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable-4.18/openshift-client-linux.tar.gz -P oc-client && \
-    tar -xf oc-client/openshift-client-linux.tar.gz -C oc-client && \
+# Download the latest OpenShift CLI binary (conditional for power pc support, otherwise use standard x86 package)
+RUN if [ "$(uname -m)" = "ppc64le" ]; then \
+        wget -q https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable-4.18/openshift-client-linux-ppc64le.tar.gz -P oc-client && \
+        tar -xf oc-client/openshift-client-linux-ppc64le.tar.gz -C oc-client; \
+    else \
+        wget -q https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable-4.18/openshift-client-linux.tar.gz -P oc-client && \
+        tar -xf oc-client/openshift-client-linux.tar.gz -C oc-client; \
+    fi && \
     cp oc-client/oc /usr/local/bin && \
     rm -rf oc-client/
 
@@ -24,7 +29,7 @@ COPY ray-operator .
 # Local vendor/ (gitignored, often stale) must not override go mod download above.
 RUN rm -rf vendor
 
-COPY ray-operator/images/tests/.env-odh .env-odh
+COPY ray-operator/images/tests/.env-odh* ./
 
 COPY ray-operator/images/tests/run-tests.sh .
 
